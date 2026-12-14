@@ -6,6 +6,11 @@
 
 An Amiga ProTracker-inspired `.MOD` music tracker and player for the **LilyGO TTGO VGA32** (`ESP32-PICO`, 4 MB Flash + PSRAM), built on **ESP-IDF v6.1.1** and **[FabGL2](https://github.com/fdivitto/FabGL2)**, designed to fit cleanly inside **[esp32-MultiBoot-fabgl2](https://github.com/Cx64/esp32-MultiBoot-fabgl2)**.
 
+<p align="center">
+  <img src="images/ModTracker.png" alt="esp32-ModTracker-fabgl2 running on LilyGO TTGO VGA32" width="640"><br>
+  <em>Real hardware VGA capture from LilyGO TTGO VGA32: ProTracker 2.3D UI, live flicker-free oscilloscopes, VU meters, and 17-row pattern editor</em>
+</p>
+
 ## Features (Milestone 1)
 
 - **Audio Mixing Engine (`ModEngine`):**

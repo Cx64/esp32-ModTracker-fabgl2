@@ -1,0 +1,55 @@
+# esp32-ModTracker-fabgl2
+
+[![Target](https://img.shields.io/badge/Target-ESP32%20%2F%20TTGO%20VGA32-success)](https://github.com/LilyGO/TTGO-VGA32)
+[![Framework](https://img.shields.io/badge/ESP--IDF-v6.1.1%20%2B%20FabGL2-orange)](https://github.com/fdivitto/FabGL2)
+[![Format](https://img.shields.io/badge/Format-Amiga%20ProTracker%20.MOD%20(4--8CH)-blue)](#features)
+
+An Amiga ProTracker-inspired `.MOD` music tracker and player for the **LilyGO TTGO VGA32** (`ESP32-PICO`, 4 MB Flash + PSRAM), built on **ESP-IDF v6.1.1** and **[FabGL2](https://github.com/fdivitto/FabGL2)**, designed to fit cleanly inside **[esp32-MultiBoot-fabgl2](https://github.com/Cx64/esp32-MultiBoot-fabgl2)**.
+
+## Features (Milestone 1)
+
+- **Audio Mixing Engine (`ModEngine`):**
+  - 16x oversampled DAC output with 2nd-order noise shaping (`SoundGenerator::setOversampling(16)` at `22050 Hz`).
+  - PAL Paula clock (`3546895 Hz`) fixed-point resampling with linear interpolation and clickless loop wrapping.
+  - Supports **4-channel** (`M.K.`, `M!K!`, `4CHN`, `FLT4`), **6-channel** (`6CHN`), **8-channel** (`8CHN`, `FLT8`), and legacy **15-sample** SoundTracker `.MOD` modules.
+  - Classic ProTracker CIA speed/BPM timing + effects: `0` Arpeggio, `1/2` Porta Up/Down, `3` Tone Porta, `4` Vibrato, `5/6` Porta/Vibrato + Vol Slide, `7` Tremolo, `9` Sample Offset, `A` Volume Slide, `B` Position Jump, `C` Set Volume, `D` Pattern Break, `E0` Amiga LED Filter, `E1/E2` Fine Porta, `E6` Pattern Loop, `E9` Retrigger, `EA/EB` Fine Vol, `EC` Note Cut, `ED` Note Delay, `EE` Pattern Delay, `F` Speed/BPM.
+  - Single-arena PSRAM allocator (`2.5 MB`, with `MEMW` safe stores for ESP32 Rev 1.0 stability).
+- **Classic ProTracker 2.3D VGA Interface (`640×480 @ 60 Hz`, 16 colors):**
+  - Top control deck (`POS`, `PAT`, `BPM`, `SPD`, `SMP`, `OCT`, `STP`, transport buttons, `LOAD`, `SAVE`, `DEMO`, `LED` filter, `CH 1-4 / 5-8` toggle).
+  - Live per-channel waveform **oscilloscopes** + **VU meters** (click any scope to mute/unmute).
+  - 17-row scrollable `FONT_8x14` **pattern view** with color-coded notes, samples, effects, and live jamming / note entry.
+- **Built-in Demo & MicroSD `.MOD` Support:**
+  - Synthesizes a 4-channel demo song (`AMIGA DREAMWAVE '92`) into PSRAM at startup so playback works without an SD card.
+  - Browse `/sdcard/mods/` (or anywhere on MicroSD) to load and save standard `.MOD` files.
+
+## Controls (PS/2 Keyboard & Mouse)
+
+| Input | Action |
+| :--- | :--- |
+| **`Z S X D C V G B H N J M`** | Lower octave piano notes (`C..B`) |
+| **`Q 2 W 3 E R 5 T 6 Y 7 U I`** | Upper octave piano notes (`C..C+1`) |
+| **`Enter`** / **`Shift+Enter`** | Play Song / Play Pattern |
+| **`Space`** | Toggle `EDIT` mode (or Stop if playing) |
+| **`Esc`** | Stop playback |
+| **`Up` / `Down` / `PgUp` / `PgDn`** | Move pattern cursor vertically |
+| **`Left` / `Right` / `Tab`** | Switch track (`CH1..CH8`) |
+| **`Del` / `Backspace`** | Clear note at cursor (`EDIT` mode) |
+| **`F1` / `F2`** | Octave down / up (`OCT 1..3`) |
+| **`F3` / `F4`** | Previous / next sample (`01..1F`) |
+| **`F5`..`F8`** | Mute / unmute visible channels 1..4 |
+| **`F9`** | Toggle Amiga A500 LED low-pass filter |
+| **`F10`** | Open MicroSD `.MOD` file browser |
+
+## Building & Running
+
+```bash
+source /opt/esp-idf/export.sh
+idf.py set-target esp32
+idf.py build
+
+# Verify MultiBoot compatibility (< 1920 KB, ESP32, 4 MB DIO)
+python3 ../esp32-MultiBoot-fabgl2/analyze_fw.py build
+
+# Flash directly to MultiBoot ota_0 (0xd0000) or standalone
+python -m esptool --chip esp32 -p /dev/ttyACM0 -b 460800 write-flash 0xd0000 build/esp32-ModTracker-fabgl2.bin
+```

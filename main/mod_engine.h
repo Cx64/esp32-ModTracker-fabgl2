@@ -16,7 +16,7 @@ static constexpr int MAX_ORDER        = 128;
 static constexpr int MAX_PATTERNS     = 64;
 static constexpr int SCOPE_LEN        = 64;
 static constexpr int BLOCK_SIZE       = 16;
-static constexpr int DEFAULT_RATE     = 22050;
+static constexpr int DEFAULT_RATE     = 32000;
 static constexpr int PAULA_PAL_CLOCK  = 3546895;
 
 struct ModSample {
@@ -98,6 +98,9 @@ public:
   void setLedFilter(bool enabled) { m_ledFilter = enabled; }
   bool ledFilter() const          { return m_ledFilter; }
 
+  void setCubicInterp(bool enabled) { m_cubicInterp = enabled; }
+  bool cubicInterp() const          { return m_cubicInterp; }
+
   void setSpeed(int speed);
   void setBPM(int bpm);
 
@@ -148,6 +151,7 @@ private:
 
     int8_t         volDelta;      // tremolo offset
     uint8_t        vu;            // 0..64
+    int32_t        currentVolQ12; // smoothed channel volume (Q12: 0..64<<12)
   };
 
   struct LiveHit {
@@ -220,7 +224,13 @@ private:
   int                     m_patternDelay   = 0;
 
   volatile bool           m_ledFilter      = false;
-  int32_t                 m_lpState        = 0;
+  volatile bool           m_cubicInterp    = true;
+  int32_t                 m_lpX1           = 0;
+  int32_t                 m_lpX2           = 0;
+  int32_t                 m_lpY1           = 0;
+  int32_t                 m_lpY2           = 0;
+  int32_t                 m_dcPrevIn       = 0;
+  int32_t                 m_dcPrevOut      = 0;
 
   int8_t                  m_scope[MAX_CHANNELS][SCOPE_LEN] = {};
   volatile uint8_t        m_scopePos[MAX_CHANNELS]         = {};

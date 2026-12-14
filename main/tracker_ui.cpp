@@ -225,21 +225,144 @@ struct TrackerStyle : fabgl::uiStyle {
 
 class ScopesWidget : public fabgl::uiControl {
 public:
+  static constexpr int VU_W   = 112;
+  static constexpr int VU_H   = 6;
+  static constexpr int WAVE_W = 146;
+  static constexpr int WAVE_H = 44;
+
   ScopesWidget(fabgl::uiWindow * parent, Point pos, Size size, ModEngine & engine)
     : uiControl(parent, pos, size, true), m_engine(engine)
   {
     windowProps().focusable = false;
+    for (int i = 0; i < 4; ++i) {
+      memset(m_vuBuf[i], (uint8_t) Ink::Black, sizeof(m_vuBuf[i]));
+      memset(m_waveBuf[i], (uint8_t) Ink::Black, sizeof(m_waveBuf[i]));
+      m_vuBmp[i]   = fabgl::Bitmap(VU_W, VU_H, m_vuBuf[i], fabgl::PixelFormat::Native, false);
+      m_waveBmp[i] = fabgl::Bitmap(WAVE_W, WAVE_H, m_waveBuf[i], fabgl::PixelFormat::Native, false);
+    }
   }
 
   void setChannelOffset(int offset)
   {
     if (m_chOffset != offset) {
-      m_chOffset = offset;
+      m_chOffset    = offset;
+      m_chromeDirty = true;
       repaint();
     }
   }
 
+  void markChromeDirty() { m_chromeDirty = true; }
+
   int channelOffset() const { return m_chOffset; }
+
+  // Updates offscreen native bitmaps safely after previous DMA/primitive queue drains
+  void prepareLiveFrame(Canvas * cv)
+  {
+    if (cv)
+      cv->waitCompletion(false);
+
+    int8_t wave[SCOPE_LEN];
+    int totalCh = m_engine.song().numChannels;
+
+    for (int i = 0; i < 4; ++i) {
+      int ch = m_chOffset + i;
+      bool valid = (ch < totalCh);
+      bool muted = valid && m_engine.channelMute(ch);
+
+      // 1. Render VU meter + peak hold into m_vuBuf[i]
+      uint8_t * vuPix = m_vuBuf[i];
+      if (!valid || muted) {
+        memset(vuPix, (uint8_t) Ink::Black, VU_W * VU_H);
+        if (valid) {
+          m_vuPeak[ch]     = 0;
+          m_vuPeakHold[ch] = 0;
+        }
+      } else {
+        int vu = m_engine.channelVU(ch);
+        if (vu >= m_vuPeak[ch]) {
+          m_vuPeak[ch]     = vu;
+          m_vuPeakHold[ch] = 18;  // ~0.6s hold at 30 Hz
+        } else if (m_vuPeakHold[ch] > 0) {
+          --m_vuPeakHold[ch];
+        } else if (m_vuPeak[ch] > 0) {
+          m_vuPeak[ch] = (m_vuPeak[ch] > 2) ? m_vuPeak[ch] - 2 : 0;
+        }
+
+        int fillW = (vu * VU_W) / 64;
+        int peakX = (m_vuPeak[ch] * (VU_W - 2)) / 64;
+        int gEnd  = (VU_W * 60) / 100;
+        int yEnd  = (VU_W * 85) / 100;
+
+        uint8_t row[VU_W];
+        for (int x = 0; x < VU_W; ++x) {
+          if (x < fillW) {
+            if (x < gEnd)
+              row[x] = (uint8_t) Ink::Green;
+            else if (x < yEnd)
+              row[x] = (uint8_t) Ink::Yellow;
+            else
+              row[x] = (uint8_t) Ink::Red;
+          } else {
+            row[x] = (uint8_t) Ink::DarkGray;
+          }
+        }
+        if (m_vuPeak[ch] > 2) {
+          row[peakX]     = (uint8_t) Ink::White;
+          row[peakX + 1] = (uint8_t) Ink::White;
+        }
+        for (int y = 0; y < VU_H; ++y)
+          memcpy(vuPix + y * VU_W, row, VU_W);
+      }
+
+      // 2. Render waveform trace into m_waveBuf[i]
+      uint8_t * wPix = m_waveBuf[i];
+      memset(wPix, (uint8_t) Ink::Black, WAVE_W * WAVE_H);
+      int midY = WAVE_H / 2;
+      memset(wPix + midY * WAVE_W, (uint8_t) Ink::DarkGray, WAVE_W);
+
+      if (valid && !muted) {
+        m_engine.copyScope(ch, wave);
+        int amp = WAVE_H / 2 - 2;
+        int prevY = midY - ((int) wave[0] * amp) / 127;
+        if (prevY < 0)
+          prevY = 0;
+        if (prevY >= WAVE_H)
+          prevY = WAVE_H - 1;
+
+        int prevX = 0;
+        for (int s = 1; s < SCOPE_LEN; ++s) {
+          int x = (s * (WAVE_W - 1)) / (SCOPE_LEN - 1);
+          int y = midY - ((int) wave[s] * amp) / 127;
+          if (y < 0)
+            y = 0;
+          if (y >= WAVE_H)
+            y = WAVE_H - 1;
+
+          uint8_t col = (wave[s] > 96 || wave[s] < -96) ? (uint8_t) Ink::Cyan : (uint8_t) Ink::SkyBlue;
+          int steps = (x > prevX) ? (x - prevX) : 1;
+          for (int k = 0; k <= steps; ++k) {
+            int cx  = prevX + k;
+            int y0  = prevY + ((y - prevY) * k) / steps;
+            int y1  = (k < steps) ? (prevY + ((y - prevY) * (k + 1)) / steps) : y;
+            int yLo = (y0 < y1) ? y0 : y1;
+            int yHi = (y0 > y1) ? y0 : y1;
+            for (int py = yLo; py <= yHi; ++py)
+              wPix[py * WAVE_W + cx] = col;
+          }
+          prevX = x;
+          prevY = y;
+        }
+      }
+    }
+  }
+
+  void repaintLive()
+  {
+    if (m_chromeDirty)
+      repaint();
+    else
+      repaint(Rect(4, 7, 631, 61));
+  }
 
   std::function<void()> onMuteChanged;
 
@@ -248,13 +371,15 @@ public:
     uiControl::processEvent(event);
     if (event->id == fabgl::UIEVT_PAINT) {
       beginPaint(event, uiControl::clientRect(fabgl::uiOrigin::Window));
-      paintScopes();
+      paintScopes(event->params.rect);
     } else if (event->id == fabgl::UIEVT_MOUSEBUTTONDOWN && event->params.mouse.changedButton == 1) {
       int boxIdx = event->params.mouse.status.X / 160;
       if (boxIdx >= 0 && boxIdx < 4) {
         int ch = m_chOffset + boxIdx;
         if (ch < m_engine.song().numChannels) {
           m_engine.setChannelMute(ch, !m_engine.channelMute(ch));
+          m_chromeDirty = true;
+          prepareLiveFrame(canvas());
           repaint();
           if (onMuteChanged)
             onMuteChanged();
@@ -264,101 +389,88 @@ public:
   }
 
 private:
-  void paintScopes()
+  void paintScopes(Rect const & updateRect)
   {
     Canvas * cv = canvas();
     int w = size().width;
     int h = size().height;
-    cv->setBrushColor(ink(Ink::AmigaGray));
-    cv->fillRectangle(0, 0, w - 1, h - 1);
-
-    int8_t wave[SCOPE_LEN];
     int totalCh = m_engine.song().numChannels;
+    bool drawChrome = m_chromeDirty || updateRect.Y1 < 7 || updateRect.Y2 > 61;
 
-    for (int i = 0; i < 4; ++i) {
-      int ch = m_chOffset + i;
-      int bx = 4 + i * 158;
-      int bw = 154;
-      int by = 2;
-      int bh = h - 4;
+    if (drawChrome) {
+      m_chromeDirty = false;
+      // Draw outer frame and narrow inter-box gaps (no full-area overdraw)
+      cv->setBrushColor(ink(Ink::AmigaGray));
+      cv->fillRectangle(0, 0, w - 1, 1);
+      cv->fillRectangle(0, h - 2, w - 1, h - 1);
+      cv->fillRectangle(0, 2, 3, h - 3);
+      for (int i = 0; i < 3; ++i)
+        cv->fillRectangle(4 + i * 158 + 154, 2, 4 + (i + 1) * 158 - 1, h - 3);
+      cv->fillRectangle(4 + 3 * 158 + 154, 2, w - 1, h - 3);
 
-      drawBevelBox(cv, bx, by, bw, bh, Ink::Black, false);
+      for (int i = 0; i < 4; ++i) {
+        int ch = m_chOffset + i;
+        int bx = 4 + i * 158;
+        int bw = 154;
+        int by = 2;
+        int bh = h - 4;
 
-      if (ch >= totalCh) {
-        cv->setBrushColor(ink(Ink::Black));
+        // Recessed 1px bevel without erasing bitmap areas
         cv->setPenColor(ink(Ink::DarkGray));
-        cv->drawText(&fabgl::FONT_6x8, bx + 48, by + bh / 2 - 4, "UNUSED");
-        continue;
-      }
+        cv->drawLine(bx, by, bx + bw - 1, by);
+        cv->drawLine(bx, by, bx, by + bh - 1);
+        cv->setPenColor(ink(Ink::White));
+        cv->drawLine(bx, by + bh - 1, bx + bw - 1, by + bh - 1);
+        cv->drawLine(bx + bw - 1, by, bx + bw - 1, by + bh - 1);
 
-      bool muted = m_engine.channelMute(ch);
-      char hdr[16];
-      snprintf(hdr, sizeof(hdr), "CH%d", ch + 1);
-      cv->setBrushColor(ink(Ink::Black));
-      cv->setPenColor(ink(muted ? Ink::Red : Ink::Yellow));
-      cv->drawText(&fabgl::FONT_6x8, bx + 5, by + 4, hdr);
+        // Black header strip + margins around bitmaps
+        cv->setBrushColor(ink(Ink::Black));
+        cv->fillRectangle(bx + 1, by + 1, bx + bw - 2, by + 15);
+        cv->fillRectangle(bx + 1, by + 16, bx + 3, by + bh - 2);
+        cv->fillRectangle(bx + bw - 4, by + 16, bx + bw - 2, by + bh - 2);
+        cv->fillRectangle(bx + 4, by + bh - 4, bx + bw - 5, by + bh - 2);
 
-      if (muted) {
-        cv->setPenColor(ink(Ink::Red));
-        cv->drawText(&fabgl::FONT_6x8, bx + 32, by + 4, "MUTE");
-      } else {
-        // Horizontal VU meter bar (0..64 -> up to 96 px)
-        int vu = m_engine.channelVU(ch);
-        int meterX = bx + 34;
-        int meterY = by + 5;
-        int meterW = 112;
-        cv->setBrushColor(ink(Ink::DarkGray));
-        cv->fillRectangle(meterX, meterY, meterX + meterW - 1, meterY + 5);
-        int fillW = (vu * meterW) / 64;
-        if (fillW > 0) {
-          int gEnd = fillW < (meterW * 60 / 100) ? fillW : (meterW * 60 / 100);
-          cv->setBrushColor(ink(Ink::Green));
-          cv->fillRectangle(meterX, meterY, meterX + gEnd - 1, meterY + 5);
-          if (fillW > gEnd) {
-            int yEnd = fillW < (meterW * 85 / 100) ? fillW : (meterW * 85 / 100);
-            cv->setBrushColor(ink(Ink::Yellow));
-            cv->fillRectangle(meterX + gEnd, meterY, meterX + yEnd - 1, meterY + 5);
-            if (fillW > yEnd) {
-              cv->setBrushColor(ink(Ink::Red));
-              cv->fillRectangle(meterX + yEnd, meterY, meterX + fillW - 1, meterY + 5);
-            }
+        if (ch >= totalCh) {
+          cv->setPenColor(ink(Ink::DarkGray));
+          cv->drawText(&fabgl::FONT_6x8, bx + 6, by + 5, "CH-");
+        } else {
+          bool muted = m_engine.channelMute(ch);
+          char hdr[16];
+          snprintf(hdr, sizeof(hdr), "CH%d", ch + 1);
+          cv->setPenColor(ink(muted ? Ink::Red : Ink::Yellow));
+          cv->drawText(&fabgl::FONT_6x8, bx + 6, by + 5, hdr);
+          if (muted) {
+            cv->setPenColor(ink(Ink::Red));
+            cv->drawText(&fabgl::FONT_6x8, bx + 54, by + 5, "[MUTED]");
           }
         }
       }
+    }
 
-      // Waveform area
-      int wy0  = by + 16;
-      int wy1  = by + bh - 4;
-      int wmid = (wy0 + wy1) / 2;
-      int amp  = (wy1 - wy0) / 2 - 1;
-      int wx0  = bx + 5;
-      int ww   = bw - 10;
-
-      if (muted) {
-        cv->setPenColor(ink(Ink::DarkGray));
-        cv->drawLine(wx0, wmid, wx0 + ww - 1, wmid);
-        continue;
-      }
-
-      m_engine.copyScope(ch, wave);
-      cv->setPenColor(ink(Ink::DarkGray));
-      cv->drawLine(wx0, wmid, wx0 + ww - 1, wmid);
-
-      cv->setPenColor(ink(Ink::SkyBlue));
-      int prevX = wx0;
-      int prevY = wmid - ((int) wave[0] * amp) / 127;
-      for (int s = 1; s < SCOPE_LEN; ++s) {
-        int px = wx0 + (s * (ww - 1)) / (SCOPE_LEN - 1);
-        int py = wmid - ((int) wave[s] * amp) / 127;
-        cv->drawLine(prevX, prevY, px, py);
-        prevX = px;
-        prevY = py;
-      }
+    // Blit all 8 opaque offscreen bitmaps with zero erase/overdraw
+    for (int i = 0; i < 4; ++i) {
+      int ch = m_chOffset + i;
+      int bx = 4 + i * 158;
+      int by = 2;
+      bool valid = (ch < totalCh);
+      bool muted = valid && m_engine.channelMute(ch);
+      if (valid && !muted)
+        cv->drawBitmap(bx + 36, by + 5, &m_vuBmp[i]);
+      else if (drawChrome && !muted)
+        cv->drawBitmap(bx + 36, by + 5, &m_vuBmp[i]);
+      cv->drawBitmap(bx + 4, by + 16, &m_waveBmp[i]);
     }
   }
 
-  ModEngine & m_engine;
-  int         m_chOffset = 0;
+  ModEngine &    m_engine;
+  int            m_chOffset    = 0;
+  bool           m_chromeDirty = true;
+  uint8_t        m_vuBuf[4][VU_W * VU_H]     = {};
+  uint8_t        m_waveBuf[4][WAVE_W * WAVE_H] = {};
+  fabgl::Bitmap  m_vuBmp[4];
+  fabgl::Bitmap  m_waveBmp[4];
+  int            m_vuPeak[MAX_CHANNELS]     = {};
+  int            m_vuPeakHold[MAX_CHANNELS] = {};
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -441,9 +553,6 @@ private:
     Canvas * cv = canvas();
     int w = size().width;
     int h = size().height;
-
-    cv->setBrushColor(ink(Ink::Black));
-    cv->fillRectangle(0, 0, w - 1, h - 1);
 
     // Header
     drawBevelBox(cv, 0, 0, w, HEADER_H, Ink::Blue, true);
@@ -535,6 +644,12 @@ private:
         cv->setPenColor(ink(muted ? Ink::DarkGray : ((c.effect || c.param) ? Ink::Green : Ink::DarkGray)));
         cv->drawText(&fabgl::FONT_8x14, x + 56, y + 1, efxTxt);
       }
+    }
+
+    int tailY = HEADER_H + VISIBLE_ROWS * ROW_H;
+    if (tailY < h) {
+      cv->setBrushColor(ink(Ink::Black));
+      cv->fillRectangle(0, tailY, w - 1, h - 1);
     }
   }
 
@@ -646,16 +761,21 @@ private:
       updateHeaderValues();
     });
 
-    // Row 3: Song title + Disk/Filter/Channel buttons
-    m_songLabel = new fabgl::uiLabel(this, "", Point(42, 60), Size(256, 18), true, STYLE_READOUT);
-    makeBtn("LOAD", 306, 60, 56, 18, [&]() { loadDialog(); });
-    makeBtn("SAVE", 366, 60, 56, 18, [&]() { saveDialog(); });
-    makeBtn("DEMO", 426, 60, 56, 18, [&]() { loadBuiltInDemo(); });
-    m_ledBtn = makeBtn("LED:OFF", 486, 60, 68, 18, [&]() {
+    // Row 3: Song title + Disk/Filter/Interpolation/Channel buttons
+    m_songLabel = new fabgl::uiLabel(this, "", Point(42, 60), Size(242, 18), true, STYLE_READOUT);
+    makeBtn("LOAD", 290, 60, 46, 18, [&]() { loadDialog(); });
+    makeBtn("SAVE", 340, 60, 46, 18, [&]() { saveDialog(); });
+    makeBtn("DEMO", 390, 60, 46, 18, [&]() { loadBuiltInDemo(); });
+    m_ledBtn = makeBtn("LED:OFF", 440, 60, 62, 18, [&]() {
       m_engine.setLedFilter(!m_engine.ledFilter());
       updateTransportButtons();
     });
-    m_chPageBtn = makeBtn("CH 1-4", 558, 60, 74, 18, [&]() { toggleChannelPage(); });
+    m_hqBtn = makeBtn("CUBIC", 506, 60, 56, 18, [&]() {
+      m_engine.setCubicInterp(!m_engine.cubicInterp());
+      updateTransportButtons();
+      updateHeaderValues();
+    });
+    m_chPageBtn = makeBtn("CH 1-4", 566, 60, 66, 18, [&]() { toggleChannelPage(); });
 
     // Row 4: Compact ProTracker badge / memory readout
     m_memLabel = new fabgl::uiLabel(this, "", Point(12, 84), Size(620, 18), true, STYLE_READOUT);
@@ -785,6 +905,9 @@ private:
     setBtnColor(m_ledBtn, m_engine.ledFilter() ? Ink::Red : Ink::AmigaGray,
                 m_engine.ledFilter() ? Ink::White : Ink::Black);
 
+    m_hqBtn->setText(m_engine.cubicInterp() ? "CUBIC" : "LIN");
+    setBtnColor(m_hqBtn, m_engine.cubicInterp() ? Ink::Green : Ink::AmigaGray, Ink::Black);
+
     char chTxt[16];
     snprintf(chTxt, sizeof(chTxt), m_chOffset == 0 ? "CH 1-4" : "CH 5-8");
     m_chPageBtn->setText(chTxt);
@@ -837,19 +960,20 @@ private:
              m_engine.song().numChannels);
     m_songLabel->setText(titleBuf);
 
-    char memBuf[112];
+    char memBuf[120];
     snprintf(memBuf, sizeof(memBuf),
-             " ProTracker Engine | %s %lu/%lu KB | Rate:%d Hz DAC-16x | File:%.24s",
+             " ProTracker | %s %lu/%lu KB | %d Hz DAC-16x | %s | File:%.18s",
              m_engine.arenaInPSRAM() ? "PSRAM" : "DRAM",
              (unsigned long) (m_engine.arenaUsed() / 1024),
              (unsigned long) (m_engine.arenaSize() / 1024),
              DEFAULT_RATE,
+             m_engine.cubicInterp() ? "CUBIC" : "LINEAR",
              m_currentFile[0] ? baseName(m_currentFile) : "<built-in demo>");
     m_memLabel->setText(memBuf);
 
-    char statBuf[120];
+    char statBuf[128];
     snprintf(statBuf, sizeof(statBuf),
-             " %s | CH%d | Z..M/Q..U=Play Space=Edit Enter=Play Esc=Stop F1/F2=Oct F3/F4=Smp F5-F8=Mute F9=LED F10=Load",
+             " %s | CH%d | Z..M/Q..U=Play Space=Edit Enter=Play Esc=Stop F1-F4=Oct/Smp F5-F8=Mute F9=LED F10=Load F11=HQ",
              m_engine.playing() ? "PLAYING" : (m_editMode ? "EDITING" : "STOPPED"),
              m_cursorCh + 1);
     m_statusLabel->setText(statBuf);
@@ -870,8 +994,12 @@ private:
     m_chOffset  = 0;
     if (m_cursorCh >= m_engine.song().numChannels)
       m_cursorCh = 0;
-    if (m_scopes)
+    if (m_scopes) {
       m_scopes->setChannelOffset(0);
+      m_scopes->markChromeDirty();
+      m_scopes->prepareLiveFrame(canvas());
+      m_scopes->repaint();
+    }
     updateTransportButtons();
     updateSampleReadout();
     updateHeaderValues();
@@ -1150,6 +1278,8 @@ private:
         int ch = m_chOffset + (int) (key.VK - fabgl::VK_F5);
         if (ch < m_engine.song().numChannels) {
           m_engine.setChannelMute(ch, !m_engine.channelMute(ch));
+          m_scopes->markChromeDirty();
+          m_scopes->prepareLiveFrame(canvas());
           m_scopes->repaint();
           m_patternWidget->forceRefresh();
         }
@@ -1163,6 +1293,12 @@ private:
 
       case fabgl::VK_F10:
         loadDialog();
+        return;
+
+      case fabgl::VK_F11:
+        m_engine.setCubicInterp(!m_engine.cubicInterp());
+        updateTransportButtons();
+        updateHeaderValues();
         return;
 
       default:
@@ -1209,17 +1345,21 @@ private:
         m_lastSpd = spd;
         updateHeaderValues();
       }
-      m_scopes->repaint();
+      m_scopes->prepareLiveFrame(canvas());
+      m_scopes->repaintLive();
     } else if (m_wasPlaying) {
       updateTransportButtons();
       updateHeaderValues();
+      m_scopes->prepareLiveFrame(canvas());
+      m_scopes->repaintLive();
     } else {
       // Refresh scopes slowly when idle/live-jamming if any VU is active
       bool anyActive = false;
       for (int c = 0; c < m_engine.song().numChannels; ++c)
         anyActive |= m_engine.channelVU(c) > 0;
       if (anyActive || m_hadLiveAudio) {
-        m_scopes->repaint();
+        m_scopes->prepareLiveFrame(canvas());
+        m_scopes->repaintLive();
         m_hadLiveAudio = anyActive;
       }
     }
@@ -1243,6 +1383,7 @@ private:
   fabgl::uiButton *  m_stopBtn   = nullptr;
   fabgl::uiButton *  m_editBtn   = nullptr;
   fabgl::uiButton *  m_ledBtn    = nullptr;
+  fabgl::uiButton *  m_hqBtn     = nullptr;
   fabgl::uiButton *  m_chPageBtn = nullptr;
 
   fabgl::uiLabel *   m_smpInfo     = nullptr;
@@ -1278,6 +1419,7 @@ private:
 void TrackerApp::init()
 {
   setStyle(&trackerStyle);
+  appProps().holdDrawingWhilePainting = true;
 
   auto & dlg = appProps().dialogStyleClasses;
   dlg.frame    = STYLE_DIALOG;

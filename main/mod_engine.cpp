@@ -269,7 +269,12 @@ void ModEngine::resetChannels()
   memset(m_scope, 0, sizeof(m_scope));
   for (int i = 0; i < MAX_CHANNELS; ++i)
     m_scopePos[i] = 0;
-  m_lpState = 0;
+  m_lpX1      = 0;
+  m_lpX2      = 0;
+  m_lpY1      = 0;
+  m_lpY2      = 0;
+  m_dcPrevIn  = 0;
+  m_dcPrevOut = 0;
 }
 
 void ModEngine::prepareNewSong(const char * title, int numChannels, int numPatterns)
@@ -1117,6 +1122,8 @@ void ModEngine::renderBlock(int16_t * dest)
   int blockOff  = 0;
   int activeChs = m_song.numChannels;
 
+  bool cubic = m_cubicInterp;
+
   while (rem > 0) {
     if (m_playing && m_samplesToTick <= 0) {
       processTick();
@@ -1133,7 +1140,7 @@ void ModEngine::renderBlock(int16_t * dest)
     for (int ch = 0; ch < activeChs; ++ch) {
       ChannelState & cs = m_ch[ch];
       if (!cs.active || !cs.data || cs.length == 0) {
-        // Record flat zero trace in scope
+        cs.currentVolQ12 = 0;
         uint8_t sp = m_scopePos[ch];
         for (int n = 0; n < chunk; ++n) {
           m_scope[ch][sp] = 0;
@@ -1143,14 +1150,18 @@ void ModEngine::renderBlock(int16_t * dest)
         continue;
       }
 
-      int vol = iclamp(cs.volume + cs.volDelta, 0, 64);
-      bool hasLoop  = (cs.repeatLen > 2) && (cs.repeatStart < cs.length);
-      uint32_t endIdx = hasLoop ? umin(cs.length, cs.repeatStart + cs.repeatLen) : cs.length;
-      uint32_t index  = cs.index;
-      uint32_t frac   = cs.frac;
-      uint32_t inc    = cs.inc;
+      int targetVol      = cs.mute ? 0 : iclamp(cs.volume + cs.volDelta, 0, 64);
+      int32_t targetQ12  = targetVol << 12;
+      int32_t volQ12     = cs.currentVolQ12;
+      int32_t dVolQ12    = (targetQ12 - volQ12) / chunk;
+
+      bool hasLoop       = (cs.repeatLen > 2) && (cs.repeatStart < cs.length);
+      uint32_t endIdx    = hasLoop ? umin(cs.length, cs.repeatStart + cs.repeatLen) : cs.length;
+      uint32_t index     = cs.index;
+      uint32_t frac      = cs.frac;
+      uint32_t inc       = cs.inc;
       int8_t const * data = cs.data;
-      uint8_t sp = m_scopePos[ch];
+      uint8_t sp         = m_scopePos[ch];
 
       for (int n = 0; n < chunk; ++n) {
         if (index >= endIdx) {
@@ -1158,7 +1169,8 @@ void ModEngine::renderBlock(int16_t * dest)
             uint32_t over = index - cs.repeatStart;
             index = cs.repeatStart + (over % cs.repeatLen);
           } else {
-            cs.active = false;
+            cs.active        = false;
+            cs.currentVolQ12 = 0;
             for (int r = n; r < chunk; ++r) {
               m_scope[ch][sp] = 0;
               sp = (uint8_t) ((sp + 1) & (SCOPE_LEN - 1));
@@ -1167,17 +1179,42 @@ void ModEngine::renderBlock(int16_t * dest)
           }
         }
 
-        uint32_t nextIdx = index + 1;
-        if (nextIdx >= endIdx)
-          nextIdx = hasLoop ? cs.repeatStart : index;
+        uint32_t nextIdx1 = index + 1u;
+        if (nextIdx1 >= endIdx)
+          nextIdx1 = hasLoop ? cs.repeatStart : index;
 
-        int32_t s0 = data[index];
-        int32_t s1 = data[nextIdx];
-        int32_t interp = (s0 << 8) + (((s1 - s0) * (int32_t) (frac >> 8)));  // ~ -32768..32512
-        int32_t out = (interp * vol) >> 6;  // scaled by channel volume (0..64)
+        int32_t interp;
+        if (cubic) {
+          uint32_t prevIdx = (hasLoop && index == cs.repeatStart)
+                               ? (endIdx - 1u)
+                               : (index > 0u ? (index - 1u) : 0u);
+          uint32_t nextIdx2 = nextIdx1 + 1u;
+          if (nextIdx2 >= endIdx)
+            nextIdx2 = hasLoop ? cs.repeatStart : nextIdx1;
 
-        if (!cs.mute)
-          sum[blockOff + n] += out;
+          int32_t ym1 = data[prevIdx];
+          int32_t y0  = data[index];
+          int32_t y1  = data[nextIdx1];
+          int32_t y2  = data[nextIdx2];
+          int32_t t   = (int32_t) (frac >> 8);
+          int32_t a   = -ym1 + 3 * y0 - 3 * y1 + y2;
+          int32_t b   = 2 * ym1 - 5 * y0 + 4 * y1 - y2;
+          int32_t c   = -ym1 + y1;
+          int32_t d   = 2 * y0;
+          int32_t p   = (((((a * t) >> 8) + b) * t >> 8) + c) * t >> 8;
+          interp      = iclamp((p + d) << 7, -32768, 32767);
+        } else {
+          int32_t s0 = data[index];
+          int32_t s1 = data[nextIdx1];
+          interp     = (s0 << 8) + (((s1 - s0) * (int32_t) (frac >> 8)));
+        }
+
+        volQ12 += dVolQ12;
+        if (n == chunk - 1)
+          volQ12 = targetQ12;
+
+        int32_t out = (interp * (volQ12 >> 12)) >> 6;
+        sum[blockOff + n] += out;
 
         int8_t sc = (int8_t) iclamp(out >> 8, -127, 127);
         m_scope[ch][sp] = sc;
@@ -1194,6 +1231,8 @@ void ModEngine::renderBlock(int16_t * dest)
 
       cs.index = index;
       cs.frac  = frac;
+      if (cs.active)
+        cs.currentVolQ12 = targetQ12;
       m_scopePos[ch] = sp;
     }
 
@@ -1203,25 +1242,36 @@ void ModEngine::renderBlock(int16_t * dest)
     rem      -= chunk;
   }
 
-  // Decay VU meters
+  // Smooth VU meter decay
   for (int ch = 0; ch < activeChs; ++ch) {
-    int peakVU = iclamp(chPeak[ch] >> 9, 0, 64);  // 32767 >> 9 = 63
+    int peakVU = iclamp(chPeak[ch] >> 9, 0, 64);
     if (peakVU > m_ch[ch].vu)
       m_ch[ch].vu = (uint8_t) peakVU;
-    else if (m_ch[ch].vu > 1)
-      m_ch[ch].vu = (uint8_t) (m_ch[ch].vu - 2);
-    else
-      m_ch[ch].vu = 0;
+    else if ((m_renderCount & 3u) == 0u && m_ch[ch].vu > 0)
+      m_ch[ch].vu = (uint8_t) (m_ch[ch].vu - 1);
   }
 
-  // Scale down multi-channel sum (divide by 2 for 4ch headroom, 3 for 6-8ch) + master vol + optional LED filter
-  int mvol  = m_channel.volume();
+  // Headroom scaling + DC blocker + optional 2-pole Butterworth A500 LED filter (3.275 kHz @ 32 kHz)
+  int mvol     = m_channel.volume();
   int shiftDiv = (activeChs > 4) ? 3 : 2;
+  bool ledOn   = m_ledFilter;
   for (int n = 0; n < BLOCK_SIZE; ++n) {
     int32_t x = (sum[n] * mvol) >> (7 + shiftDiv);
-    if (m_ledFilter) {
-      m_lpState += ((x - m_lpState) * 3) >> 2;  // warm Amiga A500 low-pass
-      x = m_lpState;
+
+    // DC blocker (~0.9961 pole @ 32 kHz)
+    int32_t dc = x - m_dcPrevIn + (int32_t) (((int64_t) m_dcPrevOut * 32640) >> 15);
+    m_dcPrevIn  = x;
+    m_dcPrevOut = dc;
+    x = dc;
+
+    if (ledOn) {
+      int32_t y = (int32_t) ((1149LL * x + 2298LL * m_lpX1 + 1149LL * m_lpX2
+                              + 18414LL * m_lpY1 - 6627LL * m_lpY2) >> 14);
+      m_lpX2 = m_lpX1;
+      m_lpX1 = x;
+      m_lpY2 = m_lpY1;
+      m_lpY1 = y;
+      x = y;
     }
     dest[n] = (int16_t) iclamp(softClip(x), -32767, 32767);
   }

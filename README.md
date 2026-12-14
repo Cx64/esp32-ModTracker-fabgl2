@@ -9,14 +9,15 @@ An Amiga ProTracker-inspired `.MOD` music tracker and player for the **LilyGO TT
 ## Features (Milestone 1)
 
 - **Audio Mixing Engine (`ModEngine`):**
-  - 16x oversampled DAC output with 2nd-order noise shaping (`SoundGenerator::setOversampling(16)` at `22050 Hz`).
-  - PAL Paula clock (`3546895 Hz`) fixed-point resampling with linear interpolation and clickless loop wrapping.
+  - **32000 Hz** sample rate with **16x oversampled** DAC output and 2nd-order noise shaping (`512 kHz` DAC clock, exact APB divider).
+  - PAL Paula clock (`3546895 Hz`) fixed-point resampling with toggleable **4-point Catmull-Rom cubic interpolation** (`CUBIC` default, switchable to `LIN` via `F11` or deck button) and clickless loop wrapping.
+  - Per-block **volume ramping** (`Cxx`, `Axy`, `ECx`, Mute) + **DC blocker** + authentic **2-pole Butterworth 3.275 kHz Amiga A500 LED low-pass filter** (`LED:ON`).
   - Supports **4-channel** (`M.K.`, `M!K!`, `4CHN`, `FLT4`), **6-channel** (`6CHN`), **8-channel** (`8CHN`, `FLT8`), and legacy **15-sample** SoundTracker `.MOD` modules.
   - Classic ProTracker CIA speed/BPM timing + effects: `0` Arpeggio, `1/2` Porta Up/Down, `3` Tone Porta, `4` Vibrato, `5/6` Porta/Vibrato + Vol Slide, `7` Tremolo, `9` Sample Offset, `A` Volume Slide, `B` Position Jump, `C` Set Volume, `D` Pattern Break, `E0` Amiga LED Filter, `E1/E2` Fine Porta, `E6` Pattern Loop, `E9` Retrigger, `EA/EB` Fine Vol, `EC` Note Cut, `ED` Note Delay, `EE` Pattern Delay, `F` Speed/BPM.
   - Single-arena PSRAM allocator (`2.5 MB`, with `MEMW` safe stores for ESP32 Rev 1.0 stability).
 - **Classic ProTracker 2.3D VGA Interface (`640×480 @ 60 Hz`, 16 colors):**
-  - Top control deck (`POS`, `PAT`, `BPM`, `SPD`, `SMP`, `OCT`, `STP`, transport buttons, `LOAD`, `SAVE`, `DEMO`, `LED` filter, `CH 1-4 / 5-8` toggle).
-  - Live per-channel waveform **oscilloscopes** + **VU meters** (click any scope to mute/unmute).
+  - Top control deck (`POS`, `PAT`, `BPM`, `SPD`, `SMP`, `OCT`, `STP`, transport buttons, `LOAD`, `SAVE`, `DEMO`, `LED` filter, `CUBIC`/`LIN`, `CH 1-4 / 5-8` toggle).
+  - **Flicker-free** offscreen native-bitmap per-channel **oscilloscopes** + peak-hold **VU meters** (`holdDrawingWhilePainting` atomic batching; click any scope to mute/unmute).
   - 17-row scrollable `FONT_8x14` **pattern view** with color-coded notes, samples, effects, and live jamming / note entry.
 - **Built-in Demo & MicroSD `.MOD` Support:**
   - Synthesizes a 4-channel demo song (`AMIGA DREAMWAVE '92`) into PSRAM at startup so playback works without an SD card.
@@ -39,6 +40,7 @@ An Amiga ProTracker-inspired `.MOD` music tracker and player for the **LilyGO TT
 | **`F5`..`F8`** | Mute / unmute visible channels 1..4 |
 | **`F9`** | Toggle Amiga A500 LED low-pass filter |
 | **`F10`** | Open MicroSD `.MOD` file browser |
+| **`F11`** | Toggle 4-point Cubic vs Linear resampling (`CUBIC` / `LIN`) |
 
 ## Building & Running
 

@@ -11,6 +11,10 @@ An Amiga ProTracker-inspired `.MOD` music tracker and player for the **LilyGO TT
   <em>Real hardware VGA capture from LilyGO TTGO VGA32: ProTracker 2.3D UI, live flicker-free oscilloscopes, VU meters, and 17-row pattern editor</em>
 </p>
 
+### Hardware Video Demo (with Audio)
+
+https://github.com/user-attachments/assets/8fce8e9d-b479-4ffb-a287-3571f6c81da0
+
 ## Features (Milestone 1)
 
 - **Audio Mixing Engine (`ModEngine`):**

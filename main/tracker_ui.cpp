@@ -6,78 +6,49 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#include "esp_system.h"
+
 #include "demo_mod.h"
 
 namespace modtracker {
 
+static constexpr char PREFS_NS[] = "modtrk";
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-// 16-color Amiga ProTracker Palette (all colors aligned to RGB222 grid: 0, 85, 170, 255)
+// Drawing Helpers
 
-enum class Ink {
-  Black = 0,   // mouse pointer uses slot 0
-  DarkGray,    // bevel shadow, grid lines
-  AmigaGray,   // panel surface
-  Slate,       // recessed accents
-  AmigaBlue,   // active row bar
-  SkyBlue,     // oscilloscope waveform
-  Cyan,        // bright highlights
-  Navy,        // pattern beat row background
-  Blue,        // pattern header
-  Green,       // effect text / VU / PLAY active
-  DarkGreen,   // dim LED
-  Yellow,      // sample numbers / VU mid
-  Orange,      // edit cursor / EDIT mode active
-  Red,         // MUTE badge / VU peak
-  Maroon,      // dialog title bar
-  White = 15,  // mouse pointer uses slot 15
-};
-
-static const RGB888 InkColors[16] = {
-  RGB888(  0,   0,   0),  // Black
-  RGB888( 85,  85,  85),  // DarkGray
-  RGB888(170, 170, 170),  // AmigaGray
-  RGB888( 85,  85, 170),  // Slate
-  RGB888(  0,  85, 170),  // AmigaBlue
-  RGB888( 85, 170, 255),  // SkyBlue
-  RGB888(  0, 255, 255),  // Cyan
-  RGB888(  0,   0,  85),  // Navy
-  RGB888(  0,   0, 170),  // Blue
-  RGB888(  0, 255,   0),  // Green
-  RGB888(  0,  85,   0),  // DarkGreen
-  RGB888(255, 255,  85),  // Yellow
-  RGB888(255, 170,   0),  // Orange
-  RGB888(255,   0,   0),  // Red
-  RGB888(170,   0,   0),  // Maroon
-  RGB888(255, 255, 255),  // White
-};
-
-static inline RGB888 ink(Ink c)
+static void drawStyledBevel(Canvas * cv, int x, int y, int w, int h,
+                            Ink fill, BevelStyle bevel, bool raised = true, bool fillRect = true)
 {
-  return RGB888((fabgl::Color) c);
-}
+  if (fillRect) {
+    cv->setBrushColor(ink(fill));
+    cv->fillRectangle(x, y, x + w - 1, y + h - 1);
+  }
+  if (bevel == BevelStyle::Flat) {
+    cv->setPenColor(ink(raised ? Ink::BevelLight : Ink::BevelDark));
+    cv->drawRectangle(x, y, x + w - 1, y + h - 1);
+    return;
+  }
 
-void setupPalette(fabgl::Display16Controller & dc)
-{
-  for (int i = 0; i < 16; ++i)
-    dc.setPaletteItem(i, InkColors[i]);
-}
-
-static void drawBevelBox(Canvas * cv, int x, int y, int w, int h, Ink fill, bool raised = true)
-{
-  cv->setBrushColor(ink(fill));
-  cv->fillRectangle(x, y, x + w - 1, y + h - 1);
-  Ink tl = raised ? Ink::White : Ink::DarkGray;
-  Ink br = raised ? Ink::DarkGray : Ink::White;
+  Ink tl = raised ? Ink::BevelLight : Ink::BevelDark;
+  Ink br = raised ? Ink::BevelDark : Ink::BevelLight;
   cv->setPenColor(ink(tl));
   cv->drawLine(x, y, x + w - 1, y);
   cv->drawLine(x, y, x, y + h - 1);
   cv->setPenColor(ink(br));
   cv->drawLine(x, y + h - 1, x + w - 1, y + h - 1);
   cv->drawLine(x + w - 1, y, x + w - 1, y + h - 1);
+
+  if (bevel == BevelStyle::Double && w > 4 && h > 4) {
+    cv->setPenColor(ink(raised ? Ink::BevelDark : Ink::BevelLight));
+    cv->drawRectangle(x + 1, y + 1, x + w - 2, y + h - 2);
+  }
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-// Styles
+// Styles (all colors reference the 16 semantic Ink slots, so palette swaps apply everywhere)
 
 enum StyleClass {
   STYLE_NONE,
@@ -100,16 +71,16 @@ struct TrackerStyle : fabgl::uiStyle {
     switch (styleClassID) {
       case STYLE_BUTTON: {
         auto * b = (fabgl::uiButton *) object;
-        b->windowStyle().borderColor        = ink(Ink::DarkGray);
-        b->windowStyle().activeBorderColor  = ink(Ink::DarkGray);
-        b->windowStyle().focusedBorderColor = ink(Ink::DarkGray);
+        b->windowStyle().borderColor        = ink(Ink::BevelDark);
+        b->windowStyle().activeBorderColor  = ink(Ink::BevelDark);
+        b->windowStyle().focusedBorderColor = ink(Ink::Accent);
         b->windowStyle().borderSize         = 1;
         auto & s = b->buttonStyle();
-        s.backgroundColor          = ink(Ink::AmigaGray);
-        s.mouseOverBackgroundColor = ink(Ink::White);
-        s.mouseDownBackgroundColor = ink(Ink::AmigaBlue);
-        s.downBackgroundColor      = ink(Ink::AmigaBlue);
-        s.textColor                = ink(Ink::Black);
+        s.backgroundColor          = ink(Ink::PanelBg);
+        s.mouseOverBackgroundColor = ink(Ink::BevelLight);
+        s.mouseDownBackgroundColor = ink(Ink::CursorBar);
+        s.downBackgroundColor      = ink(Ink::CursorBar);
+        s.textColor                = ink(Ink::PanelText);
         s.mouseOverTextColor       = ink(Ink::Black);
         s.downTextColor            = ink(Ink::White);
         s.textFont                 = &fabgl::FONT_6x8;
@@ -118,51 +89,51 @@ struct TrackerStyle : fabgl::uiStyle {
 
       case STYLE_STEPPER: {
         auto * st = (fabgl::uiStepper *) object;
-        st->windowStyle().borderColor       = ink(Ink::DarkGray);
-        st->windowStyle().activeBorderColor = ink(Ink::DarkGray);
+        st->windowStyle().borderColor       = ink(Ink::BevelDark);
+        st->windowStyle().activeBorderColor = ink(Ink::BevelDark);
         st->windowStyle().borderSize        = 1;
         auto & s = st->stepperStyle();
         s.backgroundColor                = ink(Ink::Black);
-        s.buttonBackgroundColor          = ink(Ink::AmigaGray);
-        s.mouseDownButtonBackgroundColor = ink(Ink::AmigaBlue);
-        s.buttonBorderColor              = ink(Ink::DarkGray);
-        s.arrowColor                     = ink(Ink::Black);
+        s.buttonBackgroundColor          = ink(Ink::PanelBg);
+        s.mouseDownButtonBackgroundColor = ink(Ink::CursorBar);
+        s.buttonBorderColor              = ink(Ink::BevelDark);
+        s.arrowColor                     = ink(Ink::PanelText);
         s.mouseDownArrowColor            = ink(Ink::White);
         s.textFont                       = &fabgl::FONT_6x8;
-        s.textColor                      = ink(Ink::Cyan);
+        s.textColor                      = ink(Ink::Accent);
         break;
       }
 
       case STYLE_PANEL_LABEL: {
         auto & s = ((fabgl::uiStaticLabel *) object)->labelStyle();
-        s.backgroundColor = ink(Ink::AmigaGray);
-        s.textColor       = ink(Ink::Black);
+        s.backgroundColor = ink(Ink::PanelBg);
+        s.textColor       = ink(Ink::PanelText);
         s.textFont        = &fabgl::FONT_6x8;
         break;
       }
 
       case STYLE_READOUT: {
         auto * lbl = (fabgl::uiLabel *) object;
-        lbl->windowStyle().borderColor       = ink(Ink::DarkGray);
-        lbl->windowStyle().activeBorderColor = ink(Ink::DarkGray);
+        lbl->windowStyle().borderColor       = ink(Ink::BevelDark);
+        lbl->windowStyle().activeBorderColor = ink(Ink::BevelDark);
         lbl->windowStyle().borderSize        = 1;
         auto & s = lbl->labelStyle();
         s.backgroundColor = ink(Ink::Black);
-        s.textColor       = ink(Ink::Yellow);
+        s.textColor       = ink(Ink::Sample);
         s.textFont        = &fabgl::FONT_6x8;
         break;
       }
 
       case STYLE_DIALOG: {
         auto * f = (fabgl::uiFrame *) object;
-        f->windowStyle().borderColor        = ink(Ink::Cyan);
-        f->windowStyle().activeBorderColor  = ink(Ink::Cyan);
-        f->windowStyle().focusedBorderColor = ink(Ink::Cyan);
+        f->windowStyle().borderColor        = ink(Ink::Accent);
+        f->windowStyle().activeBorderColor  = ink(Ink::Accent);
+        f->windowStyle().focusedBorderColor = ink(Ink::Accent);
         f->windowStyle().borderSize         = 1;
         auto & s = f->frameStyle();
-        s.backgroundColor            = ink(Ink::AmigaGray);
-        s.titleBackgroundColor       = ink(Ink::AmigaBlue);
-        s.activeTitleBackgroundColor = ink(Ink::AmigaBlue);
+        s.backgroundColor            = ink(Ink::PanelBg);
+        s.titleBackgroundColor       = ink(Ink::HeaderBg);
+        s.activeTitleBackgroundColor = ink(Ink::HeaderBg);
         s.titleColor                 = ink(Ink::White);
         s.activeTitleColor           = ink(Ink::White);
         s.titleFont                  = &fabgl::FONT_std_12;
@@ -171,44 +142,44 @@ struct TrackerStyle : fabgl::uiStyle {
 
       case STYLE_DIALOG_LABEL: {
         auto & s = ((fabgl::uiStaticLabel *) object)->labelStyle();
-        s.backgroundColor = ink(Ink::AmigaGray);
-        s.textColor       = ink(Ink::Black);
+        s.backgroundColor = ink(Ink::PanelBg);
+        s.textColor       = ink(Ink::PanelText);
         s.textFont        = &fabgl::FONT_std_12;
         break;
       }
 
       case STYLE_EDIT: {
         auto * ed = (fabgl::uiTextEdit *) object;
-        ed->windowStyle().borderColor        = ink(Ink::DarkGray);
-        ed->windowStyle().activeBorderColor  = ink(Ink::DarkGray);
-        ed->windowStyle().focusedBorderColor = ink(Ink::Orange);
+        ed->windowStyle().borderColor        = ink(Ink::BevelDark);
+        ed->windowStyle().activeBorderColor  = ink(Ink::BevelDark);
+        ed->windowStyle().focusedBorderColor = ink(Ink::EditCursor);
         ed->windowStyle().borderSize         = 1;
         auto & s = ed->textEditStyle();
         s.backgroundColor          = ink(Ink::Black);
         s.mouseOverBackgroundColor = ink(Ink::Black);
         s.focusedBackgroundColor   = ink(Ink::Black);
-        s.textColor                = ink(Ink::Yellow);
+        s.textColor                = ink(Ink::Sample);
         s.textFont                 = &fabgl::FONT_std_14;
         break;
       }
 
       case STYLE_LIST: {
         auto * list = (fabgl::uiCustomListBox *) object;
-        list->windowStyle().borderColor        = ink(Ink::DarkGray);
-        list->windowStyle().activeBorderColor  = ink(Ink::DarkGray);
-        list->windowStyle().focusedBorderColor = ink(Ink::Orange);
+        list->windowStyle().borderColor        = ink(Ink::BevelDark);
+        list->windowStyle().activeBorderColor  = ink(Ink::BevelDark);
+        list->windowStyle().focusedBorderColor = ink(Ink::EditCursor);
         list->windowStyle().borderSize         = 1;
         auto & sc = list->scrollableControlStyle();
         sc.scrollBarBackgroundColor          = ink(Ink::Black);
-        sc.scrollBarForegroundColor          = ink(Ink::DarkGray);
-        sc.mouseOverScrollBarForegroundColor = ink(Ink::AmigaGray);
+        sc.scrollBarForegroundColor          = ink(Ink::BevelDark);
+        sc.mouseOverScrollBarForegroundColor = ink(Ink::BevelLight);
         auto & s = list->listBoxStyle();
         s.backgroundColor                = ink(Ink::Black);
         s.focusedBackgroundColor         = ink(Ink::Black);
-        s.selectedBackgroundColor        = ink(Ink::AmigaBlue);
-        s.focusedSelectedBackgroundColor = ink(Ink::AmigaBlue);
+        s.selectedBackgroundColor        = ink(Ink::CursorBar);
+        s.focusedSelectedBackgroundColor = ink(Ink::CursorBar);
         s.textColor                      = ink(Ink::White);
-        s.selectedTextColor              = ink(Ink::Yellow);
+        s.selectedTextColor              = ink(Ink::Sample);
         s.textFont                       = &fabgl::FONT_std_12;
         s.itemHeight                     = 15;
         break;
@@ -221,7 +192,7 @@ struct TrackerStyle : fabgl::uiStyle {
 } trackerStyle;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-// Oscilloscope + VU Bar Widget (4 visible channels at once; supports 4ch & 8ch songs)
+// Skin-Aware Flicker-Free Oscilloscope + VU Widget (offscreen native bitmaps)
 
 class ScopesWidget : public fabgl::uiControl {
 public:
@@ -242,6 +213,12 @@ public:
     }
   }
 
+  void setSkin(int index)
+  {
+    m_skinIndex   = index;
+    m_chromeDirty = true;
+  }
+
   void setChannelOffset(int offset)
   {
     if (m_chOffset != offset) {
@@ -252,24 +229,23 @@ public:
   }
 
   void markChromeDirty() { m_chromeDirty = true; }
+  int  channelOffset() const { return m_chOffset; }
 
-  int channelOffset() const { return m_chOffset; }
-
-  // Updates offscreen native bitmaps safely after previous DMA/primitive queue drains
   void prepareLiveFrame(Canvas * cv)
   {
     if (cv)
       cv->waitCompletion(false);
 
+    TrackerSkin const & skin = getSkin(m_skinIndex);
     int8_t wave[SCOPE_LEN];
     int totalCh = m_engine.song().numChannels;
 
     for (int i = 0; i < 4; ++i) {
-      int ch = m_chOffset + i;
+      int  ch    = m_chOffset + i;
       bool valid = (ch < totalCh);
       bool muted = valid && m_engine.channelMute(ch);
 
-      // 1. Render VU meter + peak hold into m_vuBuf[i]
+      // 1. VU Meter
       uint8_t * vuPix = m_vuBuf[i];
       if (!valid || muted) {
         memset(vuPix, (uint8_t) Ink::Black, VU_W * VU_H);
@@ -281,7 +257,7 @@ public:
         int vu = m_engine.channelVU(ch);
         if (vu >= m_vuPeak[ch]) {
           m_vuPeak[ch]     = vu;
-          m_vuPeakHold[ch] = 18;  // ~0.6s hold at 30 Hz
+          m_vuPeakHold[ch] = 18;
         } else if (m_vuPeakHold[ch] > 0) {
           --m_vuPeakHold[ch];
         } else if (m_vuPeak[ch] > 0) {
@@ -295,15 +271,18 @@ public:
 
         uint8_t row[VU_W];
         for (int x = 0; x < VU_W; ++x) {
-          if (x < fillW) {
+          bool segGap = (skin.vu == VuStyle::Segments) && ((x % 6) >= 4);
+          if (segGap) {
+            row[x] = (uint8_t) Ink::Black;
+          } else if (x < fillW) {
             if (x < gEnd)
-              row[x] = (uint8_t) Ink::Green;
+              row[x] = (uint8_t) Ink::Effect;
             else if (x < yEnd)
-              row[x] = (uint8_t) Ink::Yellow;
+              row[x] = (uint8_t) Ink::Sample;
             else
-              row[x] = (uint8_t) Ink::Red;
+              row[x] = (uint8_t) Ink::Alert;
           } else {
-            row[x] = (uint8_t) Ink::DarkGray;
+            row[x] = (uint8_t) Ink::BevelDark;
           }
         }
         if (m_vuPeak[ch] > 2) {
@@ -314,15 +293,15 @@ public:
           memcpy(vuPix + y * VU_W, row, VU_W);
       }
 
-      // 2. Render waveform trace into m_waveBuf[i]
+      // 2. Oscilloscope trace
       uint8_t * wPix = m_waveBuf[i];
       memset(wPix, (uint8_t) Ink::Black, WAVE_W * WAVE_H);
       int midY = WAVE_H / 2;
-      memset(wPix + midY * WAVE_W, (uint8_t) Ink::DarkGray, WAVE_W);
+      memset(wPix + midY * WAVE_W, (uint8_t) Ink::BevelDark, WAVE_W);
 
       if (valid && !muted) {
         m_engine.copyScope(ch, wave);
-        int amp = WAVE_H / 2 - 2;
+        int amp   = WAVE_H / 2 - 2;
         int prevY = midY - ((int) wave[0] * amp) / 127;
         if (prevY < 0)
           prevY = 0;
@@ -338,16 +317,33 @@ public:
           if (y >= WAVE_H)
             y = WAVE_H - 1;
 
-          uint8_t col = (wave[s] > 96 || wave[s] < -96) ? (uint8_t) Ink::Cyan : (uint8_t) Ink::SkyBlue;
-          int steps = (x > prevX) ? (x - prevX) : 1;
-          for (int k = 0; k <= steps; ++k) {
-            int cx  = prevX + k;
-            int y0  = prevY + ((y - prevY) * k) / steps;
-            int y1  = (k < steps) ? (prevY + ((y - prevY) * (k + 1)) / steps) : y;
-            int yLo = (y0 < y1) ? y0 : y1;
-            int yHi = (y0 > y1) ? y0 : y1;
-            for (int py = yLo; py <= yHi; ++py)
-              wPix[py * WAVE_W + cx] = col;
+          uint8_t col = (wave[s] > 96 || wave[s] < -96) ? (uint8_t) Ink::Accent : (uint8_t) Ink::ScopeWave;
+
+          if (skin.scope == ScopeStyle::Dots) {
+            wPix[y * WAVE_W + x] = col;
+            if (x + 1 < WAVE_W)
+              wPix[y * WAVE_W + x + 1] = col;
+          } else if (skin.scope == ScopeStyle::Filled) {
+            int steps = (x > prevX) ? (x - prevX) : 1;
+            for (int k = 0; k <= steps; ++k) {
+              int cx = prevX + k;
+              int cy = prevY + ((y - prevY) * k) / steps;
+              int lo = (cy < midY) ? cy : midY;
+              int hi = (cy > midY) ? cy : midY;
+              for (int py = lo; py <= hi; ++py)
+                wPix[py * WAVE_W + cx] = (py == cy) ? (uint8_t) Ink::Accent : col;
+            }
+          } else {
+            int steps = (x > prevX) ? (x - prevX) : 1;
+            for (int k = 0; k <= steps; ++k) {
+              int cx  = prevX + k;
+              int y0  = prevY + ((y - prevY) * k) / steps;
+              int y1  = (k < steps) ? (prevY + ((y - prevY) * (k + 1)) / steps) : y;
+              int yLo = (y0 < y1) ? y0 : y1;
+              int yHi = (y0 > y1) ? y0 : y1;
+              for (int py = yLo; py <= yHi; ++py)
+                wPix[py * WAVE_W + cx] = col;
+            }
           }
           prevX = x;
           prevY = y;
@@ -395,12 +391,12 @@ private:
     int w = size().width;
     int h = size().height;
     int totalCh = m_engine.song().numChannels;
+    TrackerSkin const & skin = getSkin(m_skinIndex);
     bool drawChrome = m_chromeDirty || updateRect.Y1 < 7 || updateRect.Y2 > 61;
 
     if (drawChrome) {
       m_chromeDirty = false;
-      // Draw outer frame and narrow inter-box gaps (no full-area overdraw)
-      cv->setBrushColor(ink(Ink::AmigaGray));
+      cv->setBrushColor(ink(Ink::PanelBg));
       cv->fillRectangle(0, 0, w - 1, 1);
       cv->fillRectangle(0, h - 2, w - 1, h - 1);
       cv->fillRectangle(0, 2, 3, h - 3);
@@ -415,15 +411,8 @@ private:
         int by = 2;
         int bh = h - 4;
 
-        // Recessed 1px bevel without erasing bitmap areas
-        cv->setPenColor(ink(Ink::DarkGray));
-        cv->drawLine(bx, by, bx + bw - 1, by);
-        cv->drawLine(bx, by, bx, by + bh - 1);
-        cv->setPenColor(ink(Ink::White));
-        cv->drawLine(bx, by + bh - 1, bx + bw - 1, by + bh - 1);
-        cv->drawLine(bx + bw - 1, by, bx + bw - 1, by + bh - 1);
+        drawStyledBevel(cv, bx, by, bw, bh, Ink::Black, skin.bevel, false, false);
 
-        // Black header strip + margins around bitmaps
         cv->setBrushColor(ink(Ink::Black));
         cv->fillRectangle(bx + 1, by + 1, bx + bw - 2, by + 15);
         cv->fillRectangle(bx + 1, by + 16, bx + 3, by + bh - 2);
@@ -431,23 +420,22 @@ private:
         cv->fillRectangle(bx + 4, by + bh - 4, bx + bw - 5, by + bh - 2);
 
         if (ch >= totalCh) {
-          cv->setPenColor(ink(Ink::DarkGray));
+          cv->setPenColor(ink(Ink::NoteDim));
           cv->drawText(&fabgl::FONT_6x8, bx + 6, by + 5, "CH-");
         } else {
           bool muted = m_engine.channelMute(ch);
           char hdr[16];
           snprintf(hdr, sizeof(hdr), "CH%d", ch + 1);
-          cv->setPenColor(ink(muted ? Ink::Red : Ink::Yellow));
+          cv->setPenColor(ink(muted ? Ink::Alert : Ink::Sample));
           cv->drawText(&fabgl::FONT_6x8, bx + 6, by + 5, hdr);
           if (muted) {
-            cv->setPenColor(ink(Ink::Red));
+            cv->setPenColor(ink(Ink::Alert));
             cv->drawText(&fabgl::FONT_6x8, bx + 54, by + 5, "[MUTED]");
           }
         }
       }
     }
 
-    // Blit all 8 opaque offscreen bitmaps with zero erase/overdraw
     for (int i = 0; i < 4; ++i) {
       int ch = m_chOffset + i;
       int bx = 4 + i * 158;
@@ -462,19 +450,20 @@ private:
     }
   }
 
-  ModEngine &    m_engine;
-  int            m_chOffset    = 0;
-  bool           m_chromeDirty = true;
-  uint8_t        m_vuBuf[4][VU_W * VU_H]     = {};
-  uint8_t        m_waveBuf[4][WAVE_W * WAVE_H] = {};
-  fabgl::Bitmap  m_vuBmp[4];
-  fabgl::Bitmap  m_waveBmp[4];
-  int            m_vuPeak[MAX_CHANNELS]     = {};
-  int            m_vuPeakHold[MAX_CHANNELS] = {};
+  ModEngine &   m_engine;
+  int           m_skinIndex   = 0;
+  int           m_chOffset    = 0;
+  bool          m_chromeDirty = true;
+  uint8_t       m_vuBuf[4][VU_W * VU_H]     = {};
+  uint8_t       m_waveBuf[4][WAVE_W * WAVE_H] = {};
+  fabgl::Bitmap m_vuBmp[4];
+  fabgl::Bitmap m_waveBmp[4];
+  int           m_vuPeak[MAX_CHANNELS]     = {};
+  int           m_vuPeakHold[MAX_CHANNELS] = {};
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-// ProTracker Pattern Grid Widget (17 visible rows, centered cursor row)
+// Skin-Aware ProTracker Pattern Grid Widget
 
 class PatternWidget : public fabgl::uiControl {
 public:
@@ -490,6 +479,8 @@ public:
   {
     windowProps().focusable = false;
   }
+
+  void setSkin(int index) { m_skinIndex = index; }
 
   void setState(int pattern, int row, int cursorCh, bool editMode, int chOffset)
   {
@@ -553,49 +544,47 @@ private:
     Canvas * cv = canvas();
     int w = size().width;
     int h = size().height;
+    TrackerSkin const & skin = getSkin(m_skinIndex);
 
-    // Header
-    drawBevelBox(cv, 0, 0, w, HEADER_H, Ink::Blue, true);
-    cv->setBrushColor(ink(Ink::Blue));
+    drawStyledBevel(cv, 0, 0, w, HEADER_H, Ink::HeaderBg, skin.bevel, true);
+    cv->setBrushColor(ink(Ink::HeaderBg));
     cv->setPenColor(ink(Ink::White));
     cv->drawText(&fabgl::FONT_8x14, 6, 3, "ROW");
     for (int col = 0; col < 4; ++col) {
       int ch = m_chOffset + col;
       int x  = COL_X0 + col * COL_W;
-      cv->setPenColor(ink(Ink::DarkGray));
+      cv->setPenColor(ink(Ink::BevelDark));
       cv->drawLine(x - 6, 2, x - 6, h - 2);
       if (ch < m_engine.song().numChannels) {
         bool muted = m_engine.channelMute(ch);
         char lbl[32];
         snprintf(lbl, sizeof(lbl), "TRACK %d%s", ch + 1, muted ? " [MUTE]" : "");
-        cv->setPenColor(ink(muted ? Ink::Red : Ink::Yellow));
+        cv->setPenColor(ink(muted ? Ink::Alert : Ink::Sample));
         cv->drawText(&fabgl::FONT_8x14, x + 22, 3, lbl);
       }
     }
 
-    // Pattern rows
     for (int vis = 0; vis < VISIBLE_ROWS; ++vis) {
-      int patRow = m_row + (vis - CENTER_ROW);
-      int y      = HEADER_H + vis * ROW_H;
+      int  patRow   = m_row + (vis - CENTER_ROW);
+      int  y        = HEADER_H + vis * ROW_H;
       bool isCenter = (vis == CENTER_ROW);
 
       Ink bg = Ink::Black;
       if (isCenter)
-        bg = Ink::AmigaBlue;
+        bg = Ink::CursorBar;
       else if (patRow >= 0 && patRow < ROWS_PER_PATTERN && (patRow % 4) == 0)
-        bg = Ink::Navy;
+        bg = Ink::BeatBg;
 
       cv->setBrushColor(ink(bg));
       cv->fillRectangle(0, y, w - 1, y + ROW_H - 1);
 
       if (isCenter) {
-        cv->setPenColor(ink(m_editMode ? Ink::Orange : Ink::Cyan));
+        cv->setPenColor(ink(m_editMode ? Ink::EditCursor : Ink::Accent));
         cv->drawLine(0, y, w - 1, y);
         cv->drawLine(0, y + ROW_H - 1, w - 1, y + ROW_H - 1);
       }
 
-      // Column vertical dividers
-      cv->setPenColor(ink(Ink::DarkGray));
+      cv->setPenColor(ink(Ink::BevelDark));
       for (int col = 0; col < 4; ++col)
         cv->drawLine(COL_X0 + col * COL_W - 6, y, COL_X0 + col * COL_W - 6, y + ROW_H - 1);
 
@@ -605,7 +594,7 @@ private:
       char rowStr[4];
       snprintf(rowStr, sizeof(rowStr), "%02X", patRow);
       cv->setBrushColor(ink(bg));
-      cv->setPenColor(ink(isCenter ? Ink::White : ((patRow % 4 == 0) ? Ink::Yellow : Ink::AmigaGray)));
+      cv->setPenColor(ink(isCenter ? Ink::White : ((patRow % 4 == 0) ? Ink::Sample : Ink::NoteDim)));
       cv->drawText(&fabgl::FONT_8x14, 8, y + 1, rowStr);
 
       for (int col = 0; col < 4; ++col) {
@@ -613,19 +602,18 @@ private:
         if (ch >= m_engine.song().numChannels)
           continue;
 
-        ModCell c = m_engine.cell(m_pattern, patRow, ch);
-        int x     = COL_X0 + col * COL_W + 10;
-        bool muted = m_engine.channelMute(ch);
+        ModCell c     = m_engine.cell(m_pattern, patRow, ch);
+        int     x     = COL_X0 + col * COL_W + 10;
+        bool    muted = m_engine.channelMute(ch);
 
-        // Edit cursor frame
         if (isCenter && m_editMode && ch == m_cursorCh) {
-          cv->setPenColor(ink(Ink::Orange));
+          cv->setPenColor(ink(Ink::EditCursor));
           cv->drawRectangle(COL_X0 + col * COL_W - 2, y + 1, COL_X0 + (col + 1) * COL_W - 10, y + ROW_H - 2);
         }
 
         char noteTxt[4];
         periodToNoteName(c.period, noteTxt);
-        cv->setPenColor(ink(muted ? Ink::DarkGray : (c.period ? Ink::White : Ink::AmigaGray)));
+        cv->setPenColor(ink(muted ? Ink::BevelDark : (c.period ? Ink::White : Ink::NoteDim)));
         cv->drawText(&fabgl::FONT_8x14, x, y + 1, noteTxt);
 
         char smpTxt[4];
@@ -633,7 +621,7 @@ private:
           snprintf(smpTxt, sizeof(smpTxt), "%02X", c.sample);
         else
           strcpy(smpTxt, "--");
-        cv->setPenColor(ink(muted ? Ink::DarkGray : (c.sample ? Ink::Yellow : Ink::DarkGray)));
+        cv->setPenColor(ink(muted ? Ink::BevelDark : (c.sample ? Ink::Sample : Ink::BevelDark)));
         cv->drawText(&fabgl::FONT_8x14, x + 32, y + 1, smpTxt);
 
         char efxTxt[4];
@@ -641,7 +629,7 @@ private:
           snprintf(efxTxt, sizeof(efxTxt), "%X%02X", c.effect & 0xF, c.param);
         else
           strcpy(efxTxt, "---");
-        cv->setPenColor(ink(muted ? Ink::DarkGray : ((c.effect || c.param) ? Ink::Green : Ink::DarkGray)));
+        cv->setPenColor(ink(muted ? Ink::BevelDark : ((c.effect || c.param) ? Ink::Effect : Ink::BevelDark)));
         cv->drawText(&fabgl::FONT_8x14, x + 56, y + 1, efxTxt);
       }
     }
@@ -654,11 +642,12 @@ private:
   }
 
   ModEngine & m_engine;
-  int         m_pattern  = 0;
-  int         m_row      = 0;
-  int         m_cursorCh = 0;
-  bool        m_editMode = false;
-  int         m_chOffset = 0;
+  int         m_skinIndex = 0;
+  int         m_pattern   = 0;
+  int         m_row       = 0;
+  int         m_cursorCh  = 0;
+  bool        m_editMode  = false;
+  int         m_chOffset  = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -666,16 +655,19 @@ private:
 
 class TrackerFrame : public fabgl::uiFrame {
 public:
-  TrackerFrame(fabgl::uiWindow * parent, ModEngine & engine)
-    : uiFrame(parent, "", Point(0, 0), parent->clientSize()), m_engine(engine)
+  TrackerFrame(fabgl::uiWindow * parent, ModEngine & engine, fabgl::Display16Controller & dc)
+    : uiFrame(parent, "", Point(0, 0), parent->clientSize()), m_engine(engine), m_dc(dc)
   {
     frameProps().resizeable        = false;
     frameProps().moveable          = false;
     frameProps().hasCloseButton    = false;
     frameProps().hasMaximizeButton = false;
     frameProps().hasMinimizeButton = false;
-    frameStyle().backgroundColor   = ink(Ink::AmigaGray);
+    frameStyle().backgroundColor   = ink(Ink::PanelBg);
     windowStyle().borderSize       = 0;
+
+    loadPreferences();
+    applySkinPalette(m_dc, m_skin);
 
     onPaint   = [&]() { paintDeck(); };
     onTimer   = [&](fabgl::uiTimerHandle) { update(); };
@@ -683,6 +675,7 @@ public:
 
     createDeck();
     createScopesAndPattern();
+    applySkinToWidgets();
     refreshAllUI();
   }
 
@@ -701,24 +694,61 @@ private:
     return s ? s + 1 : path;
   }
 
+  void loadPreferences()
+  {
+    fabgl::Preferences prefs;
+    if (prefs.begin(PREFS_NS, true)) {
+      int sk = prefs.getInt("skin", 0);
+      m_skin = (sk >= 0 && sk < SKIN_COUNT) ? sk : 0;
+      m_engine.setLedFilter(prefs.getBool("led", false));
+      m_engine.setCubicInterp(prefs.getBool("cubic", true));
+      prefs.end();
+    }
+  }
+
+  void savePreferences()
+  {
+    fabgl::Preferences prefs;
+    if (prefs.begin(PREFS_NS, false)) {
+      prefs.putInt("skin", m_skin);
+      prefs.putBool("led", m_engine.ledFilter());
+      prefs.putBool("cubic", m_engine.cubicInterp());
+      prefs.end();
+    }
+  }
+
   void paintDeck()
   {
     Canvas * cv = canvas();
-    drawBevelBox(cv, 0, 0, size().width, DECK_H, Ink::AmigaGray, true);
-    drawBevelBox(cv, 0, STAT_Y, size().width, STAT_H, Ink::AmigaGray, true);
+    TrackerSkin const & skin = getSkin(m_skin);
 
-    cv->setBrushColor(ink(Ink::AmigaGray));
-    cv->setPenColor(ink(Ink::Black));
-    cv->drawText(&fabgl::FONT_6x8, 12, 8,  "POS");
-    cv->drawText(&fabgl::FONT_6x8, 108, 8, "PAT");
-    cv->drawText(&fabgl::FONT_6x8, 204, 8, "BPM");
-    cv->drawText(&fabgl::FONT_6x8, 300, 8, "SPD");
+    // Top deck background + header bar + bottom status bar
+    drawStyledBevel(cv, 0, 0, size().width, DECK_H, Ink::PanelBg, skin.bevel, true);
+    drawStyledBevel(cv, 0, STAT_Y, size().width, STAT_H, Ink::PanelBg, skin.bevel, true);
 
-    cv->drawText(&fabgl::FONT_6x8, 12, 36, "SMP");
-    cv->drawText(&fabgl::FONT_6x8, 424, 36, "OCT");
-    cv->drawText(&fabgl::FONT_6x8, 520, 36, "STP");
+    // Header banner logo
+    cv->setBrushColor(ink(Ink::PanelBg));
+    cv->setPenColor(ink(Ink::BevelDark));
+    cv->drawText(&fabgl::FONT_8x14, 9, 4, "MODTRACKER");
+    cv->setPenColor(ink(Ink::Accent));
+    cv->drawText(&fabgl::FONT_8x14, 8, 3, "MODTRACKER");
 
-    cv->drawText(&fabgl::FONT_6x8, 12, 64, "SONG");
+    // 3 framed sub-panels inside Y = 22..106
+    drawStyledBevel(cv,   4, 22, 252, 84, Ink::PanelBg, skin.bevel, true);  // Left: Sequencer + Transport
+    drawStyledBevel(cv, 260, 22, 224, 84, Ink::PanelBg, skin.bevel, true);  // Center: Sample + Disk
+    drawStyledBevel(cv, 488, 22, 148, 84, Ink::PanelBg, skin.bevel, true);  // Right: Audio + Skin
+
+    // Panel labels
+    cv->setBrushColor(ink(Ink::PanelBg));
+    cv->setPenColor(ink(Ink::PanelText));
+    cv->drawText(&fabgl::FONT_6x8, 10,  34, "POS");
+    cv->drawText(&fabgl::FONT_6x8, 128, 34, "PAT");
+    cv->drawText(&fabgl::FONT_6x8, 10,  59, "BPM");
+    cv->drawText(&fabgl::FONT_6x8, 128, 59, "SPD");
+
+    cv->drawText(&fabgl::FONT_6x8, 264, 34, "SMP");
+    cv->drawText(&fabgl::FONT_6x8, 342, 34, "OCT");
+    cv->drawText(&fabgl::FONT_6x8, 414, 34, "STP");
   }
 
   fabgl::uiButton * makeBtn(const char * text, int x, int y, int w, int h, std::function<void()> cb)
@@ -737,50 +767,46 @@ private:
 
   void createDeck()
   {
-    // Row 1: POS, PAT, BPM, SPD + Transport buttons
-    m_posStep = makeStep(36,  4, 64, 18, [&](int d) { stepOrder(d); });
-    m_patStep = makeStep(132, 4, 64, 18, [&](int d) { stepPattern(d); });
-    m_bpmStep = makeStep(228, 4, 64, 18, [&](int d) { m_engine.setBPM(m_engine.bpm() + d * 5); updateHeaderValues(); });
-    m_spdStep = makeStep(324, 4, 64, 18, [&](int d) { m_engine.setSpeed(m_engine.speed() + d); updateHeaderValues(); });
+    // Top Header Row (Y = 2..17)
+    m_songLabel = new fabgl::uiLabel(this, "", Point(96, 2), Size(236, 16), true, STYLE_READOUT);
+    m_memLabel  = new fabgl::uiLabel(this, "", Point(336, 2), Size(220, 16), true, STYLE_READOUT);
+    m_menuBtn   = makeBtn("F12:MENU", 562, 2, 74, 16, [&]() { serviceMenuDialog(); });
 
-    m_playBtn = makeBtn("PLAY", 404, 4, 54, 18, [&]() { startSong(); });
-    m_patBtn  = makeBtn("PAT",  462, 4, 54, 18, [&]() { startPattern(); });
-    m_stopBtn = makeBtn("STOP", 520, 4, 54, 18, [&]() { stopPlayback(); });
-    m_editBtn = makeBtn("EDIT", 578, 4, 54, 18, [&]() { toggleEdit(); });
+    // Left Sub-panel (X = 4..255)
+    m_posStep = makeStep(34,  29, 86, 18, [&](int d) { stepOrder(d); });
+    m_patStep = makeStep(152, 29, 96, 18, [&](int d) { stepPattern(d); });
+    m_bpmStep = makeStep(34,  54, 86, 18, [&](int d) { m_engine.setBPM(m_engine.bpm() + d * 5); updateHeaderValues(); });
+    m_spdStep = makeStep(152, 54, 96, 18, [&](int d) { m_engine.setSpeed(m_engine.speed() + d); updateHeaderValues(); });
 
-    // Row 2: Sample selector + Sample info + OCT + Edit Step
-    m_smpStep = makeStep(36, 32, 64, 18, [&](int d) { stepSample(d); });
-    m_smpInfo = new fabgl::uiLabel(this, "", Point(106, 32), Size(308, 18), true, STYLE_READOUT);
-    m_octStep = makeStep(448, 32, 64, 18, [&](int d) {
+    m_playBtn = makeBtn("PLAY", 10,  78, 56, 20, [&]() { startSong(); });
+    m_patBtn  = makeBtn("PAT",  70,  78, 56, 20, [&]() { startPattern(); });
+    m_stopBtn = makeBtn("STOP", 130, 78, 56, 20, [&]() { stopPlayback(); });
+    m_editBtn = makeBtn("EDIT", 190, 78, 58, 20, [&]() { toggleEdit(); });
+
+    // Center Sub-panel (X = 260..483)
+    m_smpStep = makeStep(284, 29, 54, 18, [&](int d) { stepSample(d); });
+    m_octStep = makeStep(362, 29, 48, 18, [&](int d) {
       m_octave = (m_octave + d - 1 + 3) % 3 + 1;
       updateHeaderValues();
     });
-    m_stpStep = makeStep(544, 32, 64, 18, [&](int d) {
+    m_stpStep = makeStep(434, 29, 46, 18, [&](int d) {
       int v = m_editStep + d;
       m_editStep = (v < 0) ? 8 : (v > 8 ? 0 : v);
       updateHeaderValues();
     });
 
-    // Row 3: Song title + Disk/Filter/Interpolation/Channel buttons
-    m_songLabel = new fabgl::uiLabel(this, "", Point(42, 60), Size(242, 18), true, STYLE_READOUT);
-    makeBtn("LOAD", 290, 60, 46, 18, [&]() { loadDialog(); });
-    makeBtn("SAVE", 340, 60, 46, 18, [&]() { saveDialog(); });
-    makeBtn("DEMO", 390, 60, 46, 18, [&]() { loadBuiltInDemo(); });
-    m_ledBtn = makeBtn("LED:OFF", 440, 60, 62, 18, [&]() {
-      m_engine.setLedFilter(!m_engine.ledFilter());
-      updateTransportButtons();
-    });
-    m_hqBtn = makeBtn("CUBIC", 506, 60, 56, 18, [&]() {
-      m_engine.setCubicInterp(!m_engine.cubicInterp());
-      updateTransportButtons();
-      updateHeaderValues();
-    });
-    m_chPageBtn = makeBtn("CH 1-4", 566, 60, 66, 18, [&]() { toggleChannelPage(); });
+    m_smpInfo   = new fabgl::uiLabel(this, "", Point(266, 53), Size(212, 20), true, STYLE_READOUT);
+    m_loadBtn   = makeBtn("LOAD",   266, 78, 48, 20, [&]() { loadDialog(); });
+    m_saveBtn   = makeBtn("SAVE",   318, 78, 48, 20, [&]() { saveDialog(); });
+    m_demoBtn   = makeBtn("DEMO",   370, 78, 48, 20, [&]() { loadBuiltInDemo(); });
+    m_chPageBtn = makeBtn("CH 1-4", 422, 78, 56, 20, [&]() { toggleChannelPage(); });
 
-    // Row 4: Compact ProTracker badge / memory readout
-    m_memLabel = new fabgl::uiLabel(this, "", Point(12, 84), Size(620, 18), true, STYLE_READOUT);
+    // Right Sub-panel (X = 488..635)
+    m_ledBtn = makeBtn("LED FILTER: OFF", 494, 28, 136, 20, [&]() { toggleLedFilter(); });
+    m_hqBtn  = makeBtn("RESAMPLE: CUBIC", 494, 53, 136, 20, [&]() { toggleCubicInterp(); });
+    m_skinBtn = makeBtn("SKIN: AMIGA",    494, 78, 136, 20, [&]() { cycleSkin(); });
 
-    // Bottom status bar readout
+    // Bottom Status Bar
     m_statusLabel = new fabgl::uiLabel(this, "", Point(6, STAT_Y + 3), Size(628, 16), true, STYLE_READOUT);
   }
 
@@ -805,6 +831,47 @@ private:
         syncPatternView();
       }
     };
+  }
+
+  void applySkinToWidgets()
+  {
+    applySkinPalette(m_dc, m_skin);
+    frameStyle().backgroundColor = ink(Ink::PanelBg);
+
+    if (m_scopes) {
+      m_scopes->setSkin(m_skin);
+      m_scopes->prepareLiveFrame(canvas());
+      m_scopes->repaint();
+    }
+    if (m_patternWidget) {
+      m_patternWidget->setSkin(m_skin);
+      m_patternWidget->forceRefresh();
+    }
+    repaint();
+    updateTransportButtons();
+    updateHeaderValues();
+  }
+
+  void cycleSkin()
+  {
+    m_skin = (m_skin + 1) % SKIN_COUNT;
+    savePreferences();
+    applySkinToWidgets();
+  }
+
+  void toggleLedFilter()
+  {
+    m_engine.setLedFilter(!m_engine.ledFilter());
+    savePreferences();
+    updateTransportButtons();
+  }
+
+  void toggleCubicInterp()
+  {
+    m_engine.setCubicInterp(!m_engine.cubicInterp());
+    savePreferences();
+    updateTransportButtons();
+    updateHeaderValues();
   }
 
   void startSong()
@@ -891,26 +958,38 @@ private:
     bool pat = pl && m_engine.patternLoopMode();
 
     auto setBtnColor = [](fabgl::uiButton * b, Ink bg, Ink fg) {
+      if (!b)
+        return;
       b->buttonStyle().backgroundColor = ink(bg);
       b->buttonStyle().textColor       = ink(fg);
       b->repaint();
     };
 
-    setBtnColor(m_playBtn, (pl && !pat) ? Ink::Green : Ink::AmigaGray, Ink::Black);
-    setBtnColor(m_patBtn,  pat ? Ink::Green : Ink::AmigaGray, Ink::Black);
-    setBtnColor(m_stopBtn, !pl ? Ink::Cyan : Ink::AmigaGray, Ink::Black);
-    setBtnColor(m_editBtn, m_editMode ? Ink::Orange : Ink::AmigaGray, Ink::Black);
+    setBtnColor(m_playBtn, (pl && !pat) ? Ink::Effect : Ink::PanelBg, (pl && !pat) ? Ink::Black : Ink::PanelText);
+    setBtnColor(m_patBtn,  pat ? Ink::Effect : Ink::PanelBg, pat ? Ink::Black : Ink::PanelText);
+    setBtnColor(m_stopBtn, !pl ? Ink::Accent : Ink::PanelBg, !pl ? Ink::Black : Ink::PanelText);
+    setBtnColor(m_editBtn, m_editMode ? Ink::EditCursor : Ink::PanelBg, m_editMode ? Ink::Black : Ink::PanelText);
 
-    m_ledBtn->setText(m_engine.ledFilter() ? "LED:ON" : "LED:OFF");
-    setBtnColor(m_ledBtn, m_engine.ledFilter() ? Ink::Red : Ink::AmigaGray,
-                m_engine.ledFilter() ? Ink::White : Ink::Black);
+    setBtnColor(m_menuBtn,   Ink::PanelBg, Ink::PanelText);
+    setBtnColor(m_loadBtn,   Ink::PanelBg, Ink::PanelText);
+    setBtnColor(m_saveBtn,   Ink::PanelBg, Ink::PanelText);
+    setBtnColor(m_demoBtn,   Ink::PanelBg, Ink::PanelText);
+    setBtnColor(m_chPageBtn, Ink::PanelBg, Ink::PanelText);
 
-    m_hqBtn->setText(m_engine.cubicInterp() ? "CUBIC" : "LIN");
-    setBtnColor(m_hqBtn, m_engine.cubicInterp() ? Ink::Green : Ink::AmigaGray, Ink::Black);
+    m_ledBtn->setText(m_engine.ledFilter() ? "LED FILTER: ON" : "LED FILTER: OFF");
+    setBtnColor(m_ledBtn, m_engine.ledFilter() ? Ink::Alert : Ink::PanelBg,
+                m_engine.ledFilter() ? Ink::White : Ink::PanelText);
 
-    char chTxt[16];
-    snprintf(chTxt, sizeof(chTxt), m_chOffset == 0 ? "CH 1-4" : "CH 5-8");
-    m_chPageBtn->setText(chTxt);
+    m_hqBtn->setText(m_engine.cubicInterp() ? "RESAMPLE: CUBIC" : "RESAMPLE: LIN");
+    setBtnColor(m_hqBtn, m_engine.cubicInterp() ? Ink::Effect : Ink::PanelBg,
+                m_engine.cubicInterp() ? Ink::Black : Ink::PanelText);
+
+    char skinTxt[24];
+    snprintf(skinTxt, sizeof(skinTxt), "SKIN:%s", getSkin(m_skin).name);
+    m_skinBtn->setText(skinTxt);
+    setBtnColor(m_skinBtn, Ink::CursorBar, Ink::White);
+
+    m_chPageBtn->setText(m_chOffset == 0 ? "CH 1-4" : "CH 5-8");
   }
 
   void updateSampleReadout()
@@ -921,12 +1000,12 @@ private:
 
     ModSample const & s = m_engine.song().samples[m_sample - 1];
     char info[64];
-    snprintf(info, sizeof(info), "%02X:%-14.14s L:%-5lu V:%02u %s",
+    snprintf(info, sizeof(info), "%02X:%-13.13s L:%-5lu V:%02u %s",
              m_sample,
              s.name[0] ? s.name : "<empty>",
              (unsigned long) s.length,
              s.volume,
-             (s.repeatLen > 2) ? "LOOP" : "1SHT");
+             (s.repeatLen > 2) ? "LP" : "1S");
     m_smpInfo->setText(info);
   }
 
@@ -948,32 +1027,30 @@ private:
     snprintf(buf, sizeof(buf), "%02d", m_engine.speed());
     m_spdStep->setText(buf);
 
-    snprintf(buf, sizeof(buf), "OCT %d", m_octave);
+    snprintf(buf, sizeof(buf), "%d", m_octave);
     m_octStep->setText(buf);
 
-    snprintf(buf, sizeof(buf), "STP %d", m_editStep);
+    snprintf(buf, sizeof(buf), "%d", m_editStep);
     m_stpStep->setText(buf);
 
-    char titleBuf[40];
-    snprintf(titleBuf, sizeof(titleBuf), " %-20.20s [%dCH]",
+    char titleBuf[56];
+    snprintf(titleBuf, sizeof(titleBuf), " %-18.18s [%dCH] %.14s",
              m_engine.song().title[0] ? m_engine.song().title : "UNTITLED",
-             m_engine.song().numChannels);
+             m_engine.song().numChannels,
+             m_currentFile[0] ? baseName(m_currentFile) : "<demo>");
     m_songLabel->setText(titleBuf);
 
-    char memBuf[120];
-    snprintf(memBuf, sizeof(memBuf),
-             " ProTracker | %s %lu/%lu KB | %d Hz DAC-16x | %s | File:%.18s",
+    char memBuf[64];
+    snprintf(memBuf, sizeof(memBuf), " %dkHz 16x | %s %lu/%luKB",
+             DEFAULT_RATE / 1000,
              m_engine.arenaInPSRAM() ? "PSRAM" : "DRAM",
              (unsigned long) (m_engine.arenaUsed() / 1024),
-             (unsigned long) (m_engine.arenaSize() / 1024),
-             DEFAULT_RATE,
-             m_engine.cubicInterp() ? "CUBIC" : "LINEAR",
-             m_currentFile[0] ? baseName(m_currentFile) : "<built-in demo>");
+             (unsigned long) (m_engine.arenaSize() / 1024));
     m_memLabel->setText(memBuf);
 
-    char statBuf[128];
+    char statBuf[120];
     snprintf(statBuf, sizeof(statBuf),
-             " %s | CH%d | Z..M/Q..U=Play Space=Edit Enter=Play Esc=Stop F1-F4=Oct/Smp F5-F8=Mute F9=LED F10=Load F11=HQ",
+             " %-7s | CH%d | Z-M/Q-I=Note Spc=Edit Ent=Play Esc=Stop F1-4=Oct/Smp F5-8=Mute F11=Skin F12=Menu",
              m_engine.playing() ? "PLAYING" : (m_editMode ? "EDITING" : "STOPPED"),
              m_cursorCh + 1);
     m_statusLabel->setText(statBuf);
@@ -1039,8 +1116,7 @@ private:
     if (!mountSD(true))
       return;
 
-    bool wasPlaying = m_engine.playing();
-    if (wasPlaying)
+    if (m_engine.playing())
       stopPlayback();
 
     static constexpr int W = 400, H = 290;
@@ -1141,10 +1217,118 @@ private:
     }
   }
 
+  void serviceMenuDialog()
+  {
+    enum Action {
+      ACT_NONE = 0,
+      ACT_SKIN = 1,
+      ACT_CUBIC,
+      ACT_LED,
+      ACT_NEW_SONG,
+      ACT_RELOAD_DEMO,
+      ACT_SYS_INFO,
+      ACT_RESET_BOARD,
+    };
+
+    static constexpr int W = 310, H = 264;
+    auto * dlg = new fabgl::uiFrame(app()->rootWindow(), "SERVICE MENU [F12]",
+                                    Point((640 - W) / 2, (480 - H) / 2), Size(W, H), false, STYLE_DIALOG);
+    dlg->frameProps().resizeable        = false;
+    dlg->frameProps().hasMaximizeButton = false;
+    dlg->frameProps().hasMinimizeButton = false;
+    dlg->onKeyUp = [=](fabgl::uiKeyEventInfo const & key) {
+      if (key.VK == fabgl::VK_ESCAPE || key.VK == fabgl::VK_F12)
+        dlg->exitModal(ACT_NONE);
+    };
+
+    char skinLbl[40], cubicLbl[40], ledLbl[40];
+    snprintf(skinLbl,  sizeof(skinLbl),  "Cycle Skin  (%s)", getSkin(m_skin).name);
+    snprintf(cubicLbl, sizeof(cubicLbl), "Resampling: %s",   m_engine.cubicInterp() ? "CUBIC (4-pt)" : "LINEAR");
+    snprintf(ledLbl,   sizeof(ledLbl),   "Amiga LED Filter: %s", m_engine.ledFilter() ? "ON" : "OFF");
+
+    struct Item { char const * label; int id; bool danger; };
+    Item items[] = {
+      { skinLbl,                         ACT_SKIN,        false },
+      { cubicLbl,                        ACT_CUBIC,       false },
+      { ledLbl,                          ACT_LED,         false },
+      { "New Empty 4-CH Song",           ACT_NEW_SONG,    false },
+      { "Reload Built-in Demo",          ACT_RELOAD_DEMO, false },
+      { "System & Memory Info",          ACT_SYS_INFO,    false },
+      { "Reset Board (Return MultiBoot)",ACT_RESET_BOARD, true  },
+    };
+
+    int y = 28;
+    for (auto const & it : items) {
+      auto * b = new fabgl::uiButton(dlg, it.label, Point(14, y), Size(W - 28, 24), fabgl::uiButtonKind::Button, true, STYLE_BUTTON);
+      b->buttonStyle().textFont = &fabgl::FONT_std_12;
+      if (it.danger) {
+        b->buttonStyle().backgroundColor = ink(Ink::Alert);
+        b->buttonStyle().textColor       = ink(Ink::White);
+      }
+      int id = it.id;
+      b->onClick = [=]() { dlg->exitModal(id); };
+      y += 28;
+    }
+
+    auto * closeBtn = new fabgl::uiButton(dlg, "CLOSE [ESC]", Point((W - 100) / 2, H - 30), Size(100, 22), fabgl::uiButtonKind::Button, true, STYLE_BUTTON);
+    closeBtn->onClick = [=]() { dlg->exitModal(ACT_NONE); };
+
+    app()->setFocusedWindow(dlg);
+    int res = app()->showModalWindow(dlg);
+    app()->destroyWindow(dlg);
+    app()->setFocusedWindow(this);
+
+    switch (res) {
+      case ACT_SKIN:
+        cycleSkin();
+        break;
+      case ACT_CUBIC:
+        toggleCubicInterp();
+        break;
+      case ACT_LED:
+        toggleLedFilter();
+        break;
+      case ACT_NEW_SONG:
+        if (app()->messageBox("NEW SONG", "Clear current module and create empty 4-CH song?", "Create", "Cancel", nullptr, fabgl::uiMessageBoxIcon::Question) == fabgl::uiMessageBoxResult::Button1) {
+          m_engine.prepareNewSong("UNTITLED", 4, 4);
+          m_currentFile[0] = '\0';
+          refreshAllUI();
+        }
+        break;
+      case ACT_RELOAD_DEMO:
+        loadBuiltInDemo();
+        break;
+      case ACT_SYS_INFO: {
+        char info[160];
+        snprintf(info, sizeof(info),
+                 "v%s | Free DRAM: %lu KB | %s: %lu/%lu KB | Rate: %d Hz | SD: %s",
+                 esp_app_get_description()->version,
+                 (unsigned long) (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                 m_engine.arenaInPSRAM() ? "PSRAM" : "DRAM",
+                 (unsigned long) (m_engine.arenaUsed() / 1024),
+                 (unsigned long) (m_engine.arenaSize() / 1024),
+                 DEFAULT_RATE,
+                 m_sdMounted ? "Mounted" : "Idle");
+        app()->messageBox("SYSTEM INFO", info, "OK", nullptr, nullptr, fabgl::uiMessageBoxIcon::Info);
+        break;
+      }
+      case ACT_RESET_BOARD:
+        if (app()->messageBox("RESET BOARD", "Reboot ESP32 now (returns to MultiBoot menu)?", "Reset", "Cancel", nullptr, fabgl::uiMessageBoxIcon::Warning) == fabgl::uiMessageBoxResult::Button1) {
+          m_engine.stop();
+          m_engine.waitRender();
+          if (m_sdMounted)
+            fabgl::FileBrowser::unmountSDCard();
+          esp_restart();
+        }
+        break;
+      default:
+        break;
+    }
+    app()->setFocusedWindow(this);
+  }
+
   static int keyToNoteOffset(fabgl::VirtualKey vk)
   {
-    // Lower octave (C..B): Z S X D C V G B H N J M
-    // Upper octave (C..E): Q 2 W 3 E R 5 T 6 Y 7 U I 9 O 0 P
     switch (vk) {
       case fabgl::VK_z: case fabgl::VK_Z: return 0;
       case fabgl::VK_s: case fabgl::VK_S: return 1;
@@ -1287,8 +1471,7 @@ private:
       }
 
       case fabgl::VK_F9:
-        m_engine.setLedFilter(!m_engine.ledFilter());
-        updateTransportButtons();
+        toggleLedFilter();
         return;
 
       case fabgl::VK_F10:
@@ -1296,9 +1479,11 @@ private:
         return;
 
       case fabgl::VK_F11:
-        m_engine.setCubicInterp(!m_engine.cubicInterp());
-        updateTransportButtons();
-        updateHeaderValues();
+        cycleSkin();
+        return;
+
+      case fabgl::VK_F12:
+        serviceMenuDialog();
         return;
 
       default:
@@ -1353,7 +1538,6 @@ private:
       m_scopes->prepareLiveFrame(canvas());
       m_scopes->repaintLive();
     } else {
-      // Refresh scopes slowly when idle/live-jamming if any VU is active
       bool anyActive = false;
       for (int c = 0; c < m_engine.song().numChannels; ++c)
         anyActive |= m_engine.channelVU(c) > 0;
@@ -1366,9 +1550,10 @@ private:
     m_wasPlaying = playing;
   }
 
-  ModEngine &      m_engine;
-  ScopesWidget *   m_scopes        = nullptr;
-  PatternWidget *  m_patternWidget = nullptr;
+  ModEngine &                  m_engine;
+  fabgl::Display16Controller & m_dc;
+  ScopesWidget *               m_scopes        = nullptr;
+  PatternWidget *              m_patternWidget = nullptr;
 
   fabgl::uiStepper * m_posStep   = nullptr;
   fabgl::uiStepper * m_patStep   = nullptr;
@@ -1382,15 +1567,21 @@ private:
   fabgl::uiButton *  m_patBtn    = nullptr;
   fabgl::uiButton *  m_stopBtn   = nullptr;
   fabgl::uiButton *  m_editBtn   = nullptr;
+  fabgl::uiButton *  m_loadBtn   = nullptr;
+  fabgl::uiButton *  m_saveBtn   = nullptr;
+  fabgl::uiButton *  m_demoBtn   = nullptr;
   fabgl::uiButton *  m_ledBtn    = nullptr;
   fabgl::uiButton *  m_hqBtn     = nullptr;
+  fabgl::uiButton *  m_skinBtn   = nullptr;
   fabgl::uiButton *  m_chPageBtn = nullptr;
+  fabgl::uiButton *  m_menuBtn   = nullptr;
 
   fabgl::uiLabel *   m_smpInfo     = nullptr;
   fabgl::uiLabel *   m_songLabel   = nullptr;
   fabgl::uiLabel *   m_memLabel    = nullptr;
   fabgl::uiLabel *   m_statusLabel = nullptr;
 
+  int  m_skin         = 0;
   int  m_viewOrder    = 0;
   int  m_viewPat      = 0;
   int  m_editRow      = 0;
@@ -1427,7 +1618,7 @@ void TrackerApp::init()
   dlg.button   = STYLE_BUTTON;
   dlg.textEdit = STYLE_EDIT;
 
-  auto * frame = new TrackerFrame(rootWindow(), m_engine);
+  auto * frame = new TrackerFrame(rootWindow(), m_engine, m_dc);
   showWindow(frame, true);
   setActiveWindow(frame);
   setFocusedWindow(frame);

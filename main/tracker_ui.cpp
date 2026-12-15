@@ -698,6 +698,14 @@ public:
     }
   }
 
+  void setSelected(bool selected)
+  {
+    if (m_selected != selected) {
+      m_selected = selected;
+      repaint();
+    }
+  }
+
   std::function<void()> onClick;
 
   void processEvent(fabgl::uiEvent * event) override
@@ -740,7 +748,7 @@ private:
     int w = size().width;
     int h = size().height;
     TrackerSkin const & skin = getSkin(m_skinIndex);
-    bool hover   = isMouseOver();
+    bool hover   = isMouseOver() || m_selected;
     bool pressed = m_down;
 
     Ink bgInk = Ink::PanelBg;
@@ -901,6 +909,19 @@ private:
     cv->setBrushColor(ink(bgInk));
     cv->setPenColor(ink(fgInk));
     cv->drawText(m_font, tx, ty, m_text);
+
+    if (m_selected) {
+      Ink selInk = m_danger ? Ink::White : Ink::EditCursor;
+      cv->setPenColor(ink(selInk));
+      cv->drawRectangle(0, 0, w - 1, h - 1);
+      int cy = h / 2;
+      cv->drawLine(3, cy - 2, 3, cy + 2);
+      cv->drawLine(4, cy - 1, 4, cy + 1);
+      cv->drawLine(5, cy, 5, cy);
+      cv->drawLine(w - 4, cy - 2, w - 4, cy + 2);
+      cv->drawLine(w - 5, cy - 1, w - 5, cy + 1);
+      cv->drawLine(w - 6, cy, w - 6, cy);
+    }
   }
 
   fabgl::FontInfo const * m_font;
@@ -909,6 +930,7 @@ private:
   bool                    m_active      = false;
   Ink                     m_activeColor = Ink::Effect;
   bool                    m_danger      = false;
+  bool                    m_selected    = false;
   bool                    m_down        = false;
 };
 
@@ -1526,10 +1548,6 @@ private:
     dlg->onShow = [=, this]() {
       app()->setFocusedWindow(dlg);
     };
-    dlg->onKeyDown = [=](fabgl::uiKeyEventInfo const & key) {
-      if (key.VK == fabgl::VK_ESCAPE || key.VK == fabgl::VK_F12)
-        dlg->exitModal(ACT_NONE);
-    };
 
     char skinLbl[48], cubicLbl[40], ledLbl[40];
     snprintf(skinLbl,  sizeof(skinLbl),  "Cycle Skin  (%s)", getSkin(m_skin).name);
@@ -1547,6 +1565,11 @@ private:
       { "Reset Board (Return MultiBoot)",ACT_RESET_BOARD, true  },
     };
 
+    SkinButton * btns[8]  = {};
+    int          ids[8]   = {};
+    int          count    = 0;
+    int          selected = 0;
+
     int y = 28;
     for (auto const & it : items) {
       auto * b = new SkinButton(dlg, it.label, Point(14, y), Size(W - 28, 24), &fabgl::FONT_std_12);
@@ -1554,12 +1577,46 @@ private:
       b->setDanger(it.danger);
       int id = it.id;
       b->onClick = [=]() { dlg->exitModal(id); };
+      btns[count] = b;
+      ids[count]  = id;
+      ++count;
       y += 28;
     }
 
     auto * closeBtn = new SkinButton(dlg, "CLOSE [ESC]", Point((W - 100) / 2, H - 30), Size(100, 22));
     closeBtn->setSkin(m_skin);
     closeBtn->onClick = [=]() { dlg->exitModal(ACT_NONE); };
+    btns[count] = closeBtn;
+    ids[count]  = ACT_NONE;
+    ++count;
+
+    btns[selected]->setSelected(true);
+
+    dlg->onKeyDown = [=, &selected, &btns, &ids](fabgl::uiKeyEventInfo const & key) {
+      int next = selected;
+      if (key.VK == fabgl::VK_UP)
+        next = (selected + count - 1) % count;
+      else if (key.VK == fabgl::VK_DOWN)
+        next = (selected + 1) % count;
+      else if (key.VK == fabgl::VK_HOME)
+        next = 0;
+      else if (key.VK == fabgl::VK_END)
+        next = count - 1;
+      else if (key.VK == fabgl::VK_RETURN || key.VK == fabgl::VK_KP_ENTER || key.VK == fabgl::VK_SPACE) {
+        dlg->exitModal(ids[selected]);
+        return;
+      } else if (key.VK == fabgl::VK_ESCAPE || key.VK == fabgl::VK_F12) {
+        dlg->exitModal(ACT_NONE);
+        return;
+      } else {
+        return;
+      }
+      if (next != selected) {
+        btns[selected]->setSelected(false);
+        selected = next;
+        btns[selected]->setSelected(true);
+      }
+    };
 
     app()->setFocusedWindow(dlg);
     int res = app()->showModalWindow(dlg);

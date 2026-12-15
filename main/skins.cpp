@@ -9,8 +9,8 @@ namespace modtracker {
 
 static const TrackerSkin BUILTIN_SKINS[SKIN_COUNT] = {
   {
-    "AMIGA 2.3D",
-    "AMIGA MOD",
+    "PROTRACKER 2",
+    "PROTRK 2",
     {
       RGB888(  0,   0,   0),  // Black
       RGB888( 85,  85,  85),  // BevelDark
@@ -36,8 +36,8 @@ static const TrackerSkin BUILTIN_SKINS[SKIN_COUNT] = {
     VuStyle::Continuous,
   },
   {
-    "FASTTRACKER 2",
-    "FT2 ESP32",
+    "FASTTRACKER II",
+    "FT2 // II",
     {
       RGB888(  0,   0,   0),  // Black
       RGB888(  0,   0,  85),  // BevelDark
@@ -60,6 +60,33 @@ static const TrackerSkin BUILTIN_SKINS[SKIN_COUNT] = {
     ButtonStyle::FT2Steel,
     LogoKind::FT2Bars,
     ScopeStyle::Line,
+    VuStyle::Segments,
+  },
+  {
+    "OCTAMED",
+    "OCTAMED",
+    {
+      RGB888(  0,   0,   0),  // Black
+      RGB888( 85,  85,  85),  // BevelDark
+      RGB888(170, 170, 170),  // PanelBg (Workbench 2.0 silver-gray)
+      RGB888(  0,   0,   0),  // PanelText
+      RGB888(170,  85,   0),  // CursorBar (OctaMED copper-orange)
+      RGB888(255, 170,   0),  // ScopeWave (Amiga orange)
+      RGB888(255, 170,   0),  // Accent (Amiga orange)
+      RGB888(  0,   0,  85),  // BeatBg
+      RGB888(  0,  85, 170),  // HeaderBg (Workbench royal blue)
+      RGB888(  0, 255,   0),  // Effect / VU green
+      RGB888(255, 255, 255),  // BevelLight
+      RGB888(255, 255,  85),  // Sample / VU yellow
+      RGB888(  0, 255, 255),  // EditCursor (pops over copper bar)
+      RGB888(255,   0,   0),  // Alert / VU red
+      RGB888(170, 170, 170),  // NoteDim
+      RGB888(255, 255, 255),  // White
+    },
+    BevelStyle::Amiga3D,
+    ButtonStyle::OctaMedWB,
+    LogoKind::OctaMed,
+    ScopeStyle::Filled,
     VuStyle::Segments,
   },
   {
@@ -193,6 +220,26 @@ void drawSkinLogo(fabgl::Canvas * cv, int x, int y, LogoKind kind)
       break;
     }
 
+    case LogoKind::OctaMed: {
+      // Workbench blue badge with orange '8' / eighth-note emblem
+      cv->setBrushColor(ink(Ink::HeaderBg));
+      cv->fillRectangle(x, y, x + 13, y + 13);
+      cv->setPenColor(ink(Ink::BevelLight));
+      cv->drawLine(x, y, x + 13, y);
+      cv->drawLine(x, y, x, y + 13);
+      cv->setPenColor(ink(Ink::Black));
+      cv->drawLine(x, y + 13, x + 13, y + 13);
+      cv->drawLine(x + 13, y, x + 13, y + 13);
+      // Orange double-loop '8' / beamed note motif inside
+      cv->setBrushColor(ink(Ink::Accent));
+      cv->fillRectangle(x + 4, y + 2, x + 9, y + 4);
+      cv->fillRectangle(x + 3, y + 4, x + 4, y + 10);
+      cv->fillRectangle(x + 9, y + 4, x + 10, y + 10);
+      cv->fillRectangle(x + 4, y + 6, x + 9, y + 7);
+      cv->fillRectangle(x + 4, y + 10, x + 9, y + 11);
+      break;
+    }
+
     case LogoKind::StudioEq: {
       // Glowing 4-bar studio equalizer icon
       cv->setBrushColor(ink(Ink::Black));
@@ -200,7 +247,7 @@ void drawSkinLogo(fabgl::Canvas * cv, int x, int y, LogoKind kind)
       static const int heights[4] = { 10, 6, 12, 8 };
       static const Ink cols[4]    = { Ink::Effect, Ink::ScopeWave, Ink::Accent, Ink::Sample };
       for (int i = 0; i < 4; ++i) {
-        int bx = x + 2 + i * 3;
+        int bx  = x + 2 + i * 3;
         int top = y + 13 - heights[i];
         cv->setBrushColor(ink(cols[i]));
         cv->fillRectangle(bx, top, bx + 1, y + 12);

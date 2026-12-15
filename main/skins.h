@@ -33,6 +33,7 @@ enum class BevelStyle : uint8_t {
 enum class ButtonStyle : uint8_t {
   Amiga3D,
   FT2Steel,
+  OctaMedWB,
   ModernLed,
   Terminal,
   C64Keycap,
@@ -41,6 +42,7 @@ enum class ButtonStyle : uint8_t {
 enum class LogoKind : uint8_t {
   BoingBall,
   FT2Bars,
+  OctaMed,
   StudioEq,
   CrtMonitor,
   C64Emblem,
@@ -68,7 +70,7 @@ struct TrackerSkin {
   VuStyle      vu;
 };
 
-static constexpr int SKIN_COUNT = 5;
+static constexpr int SKIN_COUNT = 6;
 
 TrackerSkin const & getSkin(int index);
 void applySkinPalette(fabgl::Display16Controller & dc, int index);

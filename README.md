@@ -26,7 +26,7 @@ https://github.com/user-attachments/assets/8fce8e9d-b479-4ffb-a287-3571f6c81da0
   - Single-arena PSRAM allocator (`2.5 MB`, with `MEMW` safe stores for ESP32 Rev 1.0 stability).
 - **Restyled VGA Interface (`640×480 @ 60 Hz`, 16 colors) & Built-in Skins:**
   - Framed 3-section top control deck (`Sequencer/Transport`, `Sample/Disk`, `Audio/Skin`) + top title banner.
-  - **5 built-in skins** persisted in **NVS** (`AMIGA 2.3D`, `FASTTRACKER 2`, `DARK STUDIO`, `CRT GREEN`, `C64 SID`), with custom bevel styles, waveform modes (`Line` / `Filled` / `Dots`), and VU bar styles (`Continuous` / `Segments`). Switch anytime with **`F11`** or the **`SKIN`** button (`LED` and `CUBIC`/`LIN` settings are also saved in NVS).
+  - **6 built-in skins** persisted in **NVS** (`PROTRACKER 2`, `FASTTRACKER II`, `OCTAMED`, `DARK STUDIO`, `CRT GREEN`, `C64 SID`), each with distinct button geometries (`Amiga3D`, `FT2Steel`, `OctaMedWB`, `ModernLed`, `Terminal`, `C64Keycap`), pixel-art header logos, waveform modes (`Line` / `Filled` / `Dots`), and VU bar styles (`Continuous` / `Segments`). Switch anytime with **`F11`** or the **`SKIN`** button (`LED` and `CUBIC`/`LIN` settings are also saved in NVS).
   - **`F12` Service Menu** (`Cycle Skin`, `Resampling`, `LED Filter`, `New Empty 4-CH Song`, `Reload Demo`, `System & Memory Info`, and **`Reset Board`** to cleanly reboot back into `esp32-MultiBoot-fabgl2`).
   - **Flicker-free** offscreen native-bitmap per-channel **oscilloscopes** + peak-hold **VU meters** (`holdDrawingWhilePainting` atomic batching; click any scope to mute/unmute).
   - 17-row scrollable `FONT_8x14` **pattern view** with color-coded notes, samples, effects, and live jamming / note entry.

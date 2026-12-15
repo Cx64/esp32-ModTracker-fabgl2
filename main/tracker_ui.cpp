@@ -865,6 +865,30 @@ private:
         textOffY = drop - 1;
         break;
       }
+
+      case ButtonStyle::OctaMedWB: {
+        bool sunken = pressed || m_active;
+        bgInk = m_danger ? Ink::Alert : (hover ? Ink::BevelLight : Ink::PanelBg);
+        fgInk = m_danger ? Ink::White : ((hover || m_active) ? Ink::Black : Ink::PanelText);
+        cv->setBrushColor(ink(bgInk));
+        cv->fillRectangle(0, 0, w - 1, h - 1);
+        // Workbench 2.0 1px crisp white/black bevel
+        Ink tl = sunken ? Ink::Black : Ink::BevelLight;
+        Ink br = sunken ? Ink::BevelLight : Ink::Black;
+        cv->setPenColor(ink(tl));
+        cv->drawLine(0, 0, w - 1, 0);
+        cv->drawLine(0, 0, 0, h - 1);
+        cv->setPenColor(ink(br));
+        cv->drawLine(0, h - 1, w - 1, h - 1);
+        cv->drawLine(w - 1, 0, w - 1, h - 1);
+        // Signature 4px left Workbench color tab (blue when idle, accent/activeColor when active)
+        Ink tabInk = m_danger ? Ink::White : (m_active ? m_activeColor : Ink::HeaderBg);
+        cv->setBrushColor(ink(tabInk));
+        cv->fillRectangle(2, 2, 5, h - 3);
+        textOffX = 3 + (sunken ? 1 : 0);
+        textOffY = sunken ? 1 : 0;
+        break;
+      }
     }
 
     int textW = cv->textExtent(m_font, m_text);
@@ -1001,6 +1025,11 @@ private:
         cv->fillRectangle(p.x + 2, 22, p.x + p.w / 2, 23);
         cv->setBrushColor(ink(Ink::Accent));
         cv->fillRectangle(p.x + p.w / 2 + 1, 22, p.x + p.w - 3, 23);
+      } else if (skin.button == ButtonStyle::OctaMedWB) {
+        cv->setBrushColor(ink(Ink::HeaderBg));
+        cv->fillRectangle(p.x + 2, 23, p.x + p.w - 3, 24);
+        cv->setBrushColor(ink(Ink::Accent));
+        cv->fillRectangle(p.x + 2, 23, p.x + 14, 24);
       }
     }
 
@@ -1240,7 +1269,7 @@ private:
     m_hqBtn->setText(m_engine.cubicInterp() ? "RESAMPLE: CUBIC" : "RESAMPLE: LIN");
     m_hqBtn->setActive(m_engine.cubicInterp(), Ink::Effect);
 
-    char skinTxt[24];
+    char skinTxt[28];
     snprintf(skinTxt, sizeof(skinTxt), "SKIN:%s", getSkin(m_skin).name);
     m_skinBtn->setText(skinTxt);
     m_skinBtn->setActive(true, Ink::Accent);
@@ -1502,7 +1531,7 @@ private:
         dlg->exitModal(ACT_NONE);
     };
 
-    char skinLbl[40], cubicLbl[40], ledLbl[40];
+    char skinLbl[48], cubicLbl[40], ledLbl[40];
     snprintf(skinLbl,  sizeof(skinLbl),  "Cycle Skin  (%s)", getSkin(m_skin).name);
     snprintf(cubicLbl, sizeof(cubicLbl), "Resampling: %s",   m_engine.cubicInterp() ? "CUBIC (4-pt)" : "LINEAR");
     snprintf(ledLbl,   sizeof(ledLbl),   "Amiga LED Filter: %s", m_engine.ledFilter() ? "ON" : "OFF");

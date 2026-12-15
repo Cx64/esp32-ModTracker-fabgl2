@@ -30,6 +30,22 @@ enum class BevelStyle : uint8_t {
   Flat,
 };
 
+enum class ButtonStyle : uint8_t {
+  Amiga3D,
+  FT2Steel,
+  ModernLed,
+  Terminal,
+  C64Keycap,
+};
+
+enum class LogoKind : uint8_t {
+  BoingBall,
+  FT2Bars,
+  StudioEq,
+  CrtMonitor,
+  C64Emblem,
+};
+
 enum class ScopeStyle : uint8_t {
   Line,
   Filled,
@@ -43,8 +59,11 @@ enum class VuStyle : uint8_t {
 
 struct TrackerSkin {
   char const * name;
+  char const * title;
   RGB888       palette[16];
   BevelStyle   bevel;
+  ButtonStyle  button;
+  LogoKind     logo;
   ScopeStyle   scope;
   VuStyle      vu;
 };
@@ -53,6 +72,7 @@ static constexpr int SKIN_COUNT = 5;
 
 TrackerSkin const & getSkin(int index);
 void applySkinPalette(fabgl::Display16Controller & dc, int index);
+void drawSkinLogo(fabgl::Canvas * cv, int x, int y, LogoKind kind);
 
 static inline RGB888 ink(Ink c)
 {

@@ -651,6 +651,244 @@ private:
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
+// Custom Skin-Aware Button (5 distinct button geometries & active LED/keycap visuals)
+
+class SkinButton : public fabgl::uiControl {
+public:
+  SkinButton(fabgl::uiWindow * parent, char const * text, Point pos, Size size,
+             fabgl::FontInfo const * font = &fabgl::FONT_6x8)
+    : uiControl(parent, pos, size, true), m_font(font)
+  {
+    windowProps().focusable = false;
+    strlcpy(m_text, text ? text : "", sizeof(m_text));
+  }
+
+  void setText(char const * text)
+  {
+    if (!text)
+      text = "";
+    if (strcmp(m_text, text) != 0) {
+      strlcpy(m_text, text, sizeof(m_text));
+      repaint();
+    }
+  }
+
+  void setSkin(int index)
+  {
+    if (m_skinIndex != index) {
+      m_skinIndex = index;
+      repaint();
+    }
+  }
+
+  void setActive(bool active, Ink activeColor = Ink::Effect)
+  {
+    if (m_active != active || m_activeColor != activeColor) {
+      m_active      = active;
+      m_activeColor = activeColor;
+      repaint();
+    }
+  }
+
+  void setDanger(bool danger)
+  {
+    if (m_danger != danger) {
+      m_danger = danger;
+      repaint();
+    }
+  }
+
+  std::function<void()> onClick;
+
+  void processEvent(fabgl::uiEvent * event) override
+  {
+    uiControl::processEvent(event);
+    switch (event->id) {
+      case fabgl::UIEVT_PAINT:
+        beginPaint(event, uiControl::clientRect(fabgl::uiOrigin::Window));
+        paintButton();
+        break;
+      case fabgl::UIEVT_MOUSEENTER:
+      case fabgl::UIEVT_MOUSELEAVE:
+        repaint();
+        break;
+      case fabgl::UIEVT_MOUSEBUTTONDOWN:
+        if (event->params.mouse.changedButton == 1) {
+          m_down = true;
+          repaint();
+        }
+        break;
+      case fabgl::UIEVT_MOUSEBUTTONUP:
+        if (event->params.mouse.changedButton == 1 && m_down) {
+          m_down = false;
+          repaint();
+        }
+        break;
+      case fabgl::UIEVT_CLICK:
+        if (onClick)
+          onClick();
+        break;
+      default:
+        break;
+    }
+  }
+
+private:
+  void paintButton()
+  {
+    Canvas * cv = canvas();
+    int w = size().width;
+    int h = size().height;
+    TrackerSkin const & skin = getSkin(m_skinIndex);
+    bool hover   = isMouseOver();
+    bool pressed = m_down;
+
+    Ink bgInk = Ink::PanelBg;
+    Ink fgInk = Ink::PanelText;
+    int textOffX = 0;
+    int textOffY = 0;
+
+    switch (skin.button) {
+      case ButtonStyle::Amiga3D: {
+        bgInk = m_danger ? Ink::Alert : (m_active ? m_activeColor : (hover ? Ink::BevelLight : Ink::PanelBg));
+        fgInk = (m_danger) ? Ink::White : ((m_active || hover) ? Ink::Black : Ink::PanelText);
+        bool sunken = pressed || m_active;
+        cv->setBrushColor(ink(bgInk));
+        cv->fillRectangle(0, 0, w - 1, h - 1);
+        cv->setPenColor(ink(Ink::Black));
+        cv->drawRectangle(0, 0, w - 1, h - 1);
+        Ink tl = sunken ? Ink::BevelDark : Ink::BevelLight;
+        Ink br = sunken ? Ink::BevelLight : Ink::BevelDark;
+        cv->setPenColor(ink(tl));
+        cv->drawLine(1, 1, w - 2, 1);
+        cv->drawLine(1, 2, w - 3, 2);
+        cv->drawLine(1, 1, 1, h - 2);
+        cv->drawLine(2, 1, 2, h - 3);
+        cv->setPenColor(ink(br));
+        cv->drawLine(1, h - 2, w - 2, h - 2);
+        cv->drawLine(2, h - 3, w - 2, h - 3);
+        cv->drawLine(w - 2, 1, w - 2, h - 2);
+        cv->drawLine(w - 3, 2, w - 3, h - 2);
+        if (sunken) {
+          textOffX = 1;
+          textOffY = 1;
+        }
+        break;
+      }
+
+      case ButtonStyle::FT2Steel: {
+        bgInk = m_danger ? Ink::Alert : (pressed ? Ink::CursorBar : (hover ? Ink::CursorBar : Ink::PanelBg));
+        fgInk = (m_danger || pressed || hover || m_active) ? Ink::White : Ink::PanelText;
+        cv->setBrushColor(ink(bgInk));
+        cv->fillRectangle(0, 0, w - 1, h - 1);
+        cv->setPenColor(ink(Ink::Black));
+        cv->drawRectangle(0, 0, w - 1, h - 1);
+        cv->setPenColor(ink(pressed ? Ink::BevelDark : Ink::BevelLight));
+        cv->drawLine(1, 1, w - 2, 1);
+        cv->drawLine(1, 1, 1, h - 2);
+        cv->setPenColor(ink(pressed ? Ink::BevelLight : Ink::BevelDark));
+        cv->drawLine(1, h - 2, w - 2, h - 2);
+        cv->drawLine(w - 2, 1, w - 2, h - 2);
+        // 4 corner steel rivets
+        cv->setPenColor(ink(Ink::BevelLight));
+        cv->setPixel(3, 3);
+        cv->setPixel(w - 4, 3);
+        cv->setPixel(3, h - 4);
+        cv->setPixel(w - 4, h - 4);
+        if (m_active && !m_danger) {
+          cv->setBrushColor(ink(m_activeColor));
+          cv->fillRectangle(6, 2, w - 7, 3);
+        }
+        if (pressed)
+          textOffY = 1;
+        break;
+      }
+
+      case ButtonStyle::ModernLed: {
+        bgInk = m_danger ? Ink::Alert : (pressed ? Ink::CursorBar : Ink::Black);
+        fgInk = (m_danger || pressed || m_active || hover) ? Ink::White : Ink::PanelText;
+        cv->setBrushColor(ink(Ink::PanelBg));
+        cv->fillRectangle(0, 0, w - 1, h - 1);
+        cv->setBrushColor(ink(bgInk));
+        cv->fillRectangle(1, 1, w - 2, h - 2);
+        cv->setPenColor(ink(hover ? Ink::Accent : (m_active ? m_activeColor : Ink::BevelLight)));
+        cv->drawLine(2, 1, w - 3, 1);
+        cv->drawLine(2, h - 2, w - 3, h - 2);
+        cv->drawLine(1, 2, 1, h - 3);
+        cv->drawLine(w - 2, 2, w - 2, h - 3);
+        // Glowing hardware LED indicator bar on the left
+        Ink ledCol = m_danger ? Ink::White : (m_active ? m_activeColor : Ink::NoteDim);
+        cv->setBrushColor(ink(ledCol));
+        cv->fillRectangle(4, 4, 6, h - 5);
+        textOffX = 3;
+        break;
+      }
+
+      case ButtonStyle::Terminal: {
+        bool lit = pressed || m_active || m_danger;
+        bgInk = m_danger ? Ink::Alert : (lit ? m_activeColor : Ink::Black);
+        fgInk = lit ? Ink::Black : (hover ? Ink::White : Ink::PanelText);
+        cv->setBrushColor(ink(bgInk));
+        cv->fillRectangle(0, 0, w - 1, h - 1);
+        Ink brd = hover ? Ink::White : Ink::BevelLight;
+        cv->setPenColor(ink(brd));
+        // Terminal square brackets '[' and ']'
+        cv->drawLine(1, 1, 1, h - 2);
+        cv->drawLine(1, 1, 5, 1);
+        cv->drawLine(1, h - 2, 5, h - 2);
+        cv->drawLine(w - 2, 1, w - 2, h - 2);
+        cv->drawLine(w - 6, 1, w - 2, 1);
+        cv->drawLine(w - 6, h - 2, w - 2, h - 2);
+        break;
+      }
+
+      case ButtonStyle::C64Keycap: {
+        int drop = pressed ? 2 : 0;
+        // Dark molded keycap base
+        cv->setBrushColor(ink(Ink::Black));
+        cv->fillRectangle(0, 0, w - 1, h - 1);
+        // Keycap bottom 3D skirt
+        cv->setBrushColor(ink(Ink::BevelDark));
+        cv->fillRectangle(1, 2 + drop, w - 2, h - 2);
+        // Top keyface
+        Ink topCol = m_danger ? Ink::Alert : (m_active ? m_activeColor : (hover ? Ink::CursorBar : Ink::PanelBg));
+        fgInk      = (m_danger || m_active) ? Ink::Black : (hover ? Ink::White : Ink::PanelText);
+        int topH   = h - 4;
+        if (topH < 6)
+          topH = 6;
+        cv->setBrushColor(ink(topCol));
+        cv->fillRectangle(2, 1 + drop, w - 3, drop + topH - 1);
+        cv->setPenColor(ink(Ink::BevelLight));
+        cv->drawLine(2, 1 + drop, w - 3, 1 + drop);
+        cv->drawLine(2, 1 + drop, 2, drop + topH - 1);
+        bgInk    = topCol;
+        textOffY = drop - 1;
+        break;
+      }
+    }
+
+    int textW = cv->textExtent(m_font, m_text);
+    int tx    = (w - textW) / 2 + textOffX;
+    int ty    = (h - m_font->height) / 2 + textOffY;
+    if (tx < 2)
+      tx = 2;
+    if (ty < 1)
+      ty = 1;
+    cv->setBrushColor(ink(bgInk));
+    cv->setPenColor(ink(fgInk));
+    cv->drawText(m_font, tx, ty, m_text);
+  }
+
+  fabgl::FontInfo const * m_font;
+  char                    m_text[44]    = {};
+  int                     m_skinIndex   = 0;
+  bool                    m_active      = false;
+  Ink                     m_activeColor = Ink::Effect;
+  bool                    m_danger      = false;
+  bool                    m_down        = false;
+};
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
 // Main ProTracker Frame
 
 class TrackerFrame : public fabgl::uiFrame {
@@ -726,17 +964,45 @@ private:
     drawStyledBevel(cv, 0, 0, size().width, DECK_H, Ink::PanelBg, skin.bevel, true);
     drawStyledBevel(cv, 0, STAT_Y, size().width, STAT_H, Ink::PanelBg, skin.bevel, true);
 
-    // Header banner logo
+    // Header banner logo + skin title
+    drawSkinLogo(cv, 6, 3, skin.logo);
     cv->setBrushColor(ink(Ink::PanelBg));
     cv->setPenColor(ink(Ink::BevelDark));
-    cv->drawText(&fabgl::FONT_8x14, 9, 4, "MODTRACKER");
+    cv->drawText(&fabgl::FONT_8x14, 24, 4, skin.title);
     cv->setPenColor(ink(Ink::Accent));
-    cv->drawText(&fabgl::FONT_8x14, 8, 3, "MODTRACKER");
+    cv->drawText(&fabgl::FONT_8x14, 23, 3, skin.title);
 
     // 3 framed sub-panels inside Y = 22..106
     drawStyledBevel(cv,   4, 22, 252, 84, Ink::PanelBg, skin.bevel, true);  // Left: Sequencer + Transport
     drawStyledBevel(cv, 260, 22, 224, 84, Ink::PanelBg, skin.bevel, true);  // Center: Sample + Disk
     drawStyledBevel(cv, 488, 22, 148, 84, Ink::PanelBg, skin.bevel, true);  // Right: Audio + Skin
+
+    // Skin-specific decorative chrome on the 3 deck panels
+    struct SubRect { int x, w; };
+    static const SubRect panels[3] = { {4, 252}, {260, 224}, {488, 148} };
+    for (auto const & p : panels) {
+      if (skin.button == ButtonStyle::ModernLed) {
+        cv->setBrushColor(ink(Ink::Accent));
+        cv->fillRectangle(p.x + 2, 23, p.x + p.w - 3, 24);
+      } else if (skin.button == ButtonStyle::FT2Steel) {
+        cv->setPenColor(ink(Ink::BevelLight));
+        cv->setPixel(p.x + 4, 25);
+        cv->setPixel(p.x + p.w - 5, 25);
+        cv->setPixel(p.x + 4, 102);
+        cv->setPixel(p.x + p.w - 5, 102);
+      } else if (skin.button == ButtonStyle::Terminal) {
+        cv->setPenColor(ink(Ink::Accent));
+        cv->drawLine(p.x, 22, p.x + 6, 22);
+        cv->drawLine(p.x, 22, p.x, 28);
+        cv->drawLine(p.x + p.w - 7, 22, p.x + p.w - 1, 22);
+        cv->drawLine(p.x + p.w - 1, 22, p.x + p.w - 1, 28);
+      } else if (skin.button == ButtonStyle::C64Keycap) {
+        cv->setBrushColor(ink(Ink::Alert));
+        cv->fillRectangle(p.x + 2, 22, p.x + p.w / 2, 23);
+        cv->setBrushColor(ink(Ink::Accent));
+        cv->fillRectangle(p.x + p.w / 2 + 1, 22, p.x + p.w - 3, 23);
+      }
+    }
 
     // Panel labels
     cv->setBrushColor(ink(Ink::PanelBg));
@@ -751,10 +1017,13 @@ private:
     cv->drawText(&fabgl::FONT_6x8, 414, 34, "STP");
   }
 
-  fabgl::uiButton * makeBtn(const char * text, int x, int y, int w, int h, std::function<void()> cb)
+  SkinButton * makeBtn(const char * text, int x, int y, int w, int h, std::function<void()> cb)
   {
-    auto * b = new fabgl::uiButton(this, text, Point(x, y), Size(w, h), fabgl::uiButtonKind::Button, true, STYLE_BUTTON);
+    auto * b = new SkinButton(this, text, Point(x, y), Size(w, h));
+    b->setSkin(m_skin);
     b->onClick = cb;
+    if (m_skinBtnCount < 16)
+      m_skinBtns[m_skinBtnCount++] = b;
     return b;
   }
 
@@ -768,7 +1037,7 @@ private:
   void createDeck()
   {
     // Top Header Row (Y = 2..17)
-    m_songLabel = new fabgl::uiLabel(this, "", Point(96, 2), Size(236, 16), true, STYLE_READOUT);
+    m_songLabel = new fabgl::uiLabel(this, "", Point(104, 2), Size(228, 16), true, STYLE_READOUT);
     m_memLabel  = new fabgl::uiLabel(this, "", Point(336, 2), Size(220, 16), true, STYLE_READOUT);
     m_menuBtn   = makeBtn("F12:MENU", 562, 2, 74, 16, [&]() { serviceMenuDialog(); });
 
@@ -837,6 +1106,9 @@ private:
   {
     applySkinPalette(m_dc, m_skin);
     frameStyle().backgroundColor = ink(Ink::PanelBg);
+
+    for (int i = 0; i < m_skinBtnCount; ++i)
+      m_skinBtns[i]->setSkin(m_skin);
 
     if (m_scopes) {
       m_scopes->setSkin(m_skin);
@@ -957,39 +1229,24 @@ private:
     bool pl  = m_engine.playing();
     bool pat = pl && m_engine.patternLoopMode();
 
-    auto setBtnColor = [](fabgl::uiButton * b, Ink bg, Ink fg) {
-      if (!b)
-        return;
-      b->buttonStyle().backgroundColor = ink(bg);
-      b->buttonStyle().textColor       = ink(fg);
-      b->repaint();
-    };
-
-    setBtnColor(m_playBtn, (pl && !pat) ? Ink::Effect : Ink::PanelBg, (pl && !pat) ? Ink::Black : Ink::PanelText);
-    setBtnColor(m_patBtn,  pat ? Ink::Effect : Ink::PanelBg, pat ? Ink::Black : Ink::PanelText);
-    setBtnColor(m_stopBtn, !pl ? Ink::Accent : Ink::PanelBg, !pl ? Ink::Black : Ink::PanelText);
-    setBtnColor(m_editBtn, m_editMode ? Ink::EditCursor : Ink::PanelBg, m_editMode ? Ink::Black : Ink::PanelText);
-
-    setBtnColor(m_menuBtn,   Ink::PanelBg, Ink::PanelText);
-    setBtnColor(m_loadBtn,   Ink::PanelBg, Ink::PanelText);
-    setBtnColor(m_saveBtn,   Ink::PanelBg, Ink::PanelText);
-    setBtnColor(m_demoBtn,   Ink::PanelBg, Ink::PanelText);
-    setBtnColor(m_chPageBtn, Ink::PanelBg, Ink::PanelText);
+    m_playBtn->setActive(pl && !pat, Ink::Effect);
+    m_patBtn->setActive(pat, Ink::Effect);
+    m_stopBtn->setActive(!pl, Ink::Accent);
+    m_editBtn->setActive(m_editMode, Ink::EditCursor);
 
     m_ledBtn->setText(m_engine.ledFilter() ? "LED FILTER: ON" : "LED FILTER: OFF");
-    setBtnColor(m_ledBtn, m_engine.ledFilter() ? Ink::Alert : Ink::PanelBg,
-                m_engine.ledFilter() ? Ink::White : Ink::PanelText);
+    m_ledBtn->setActive(m_engine.ledFilter(), Ink::Alert);
 
     m_hqBtn->setText(m_engine.cubicInterp() ? "RESAMPLE: CUBIC" : "RESAMPLE: LIN");
-    setBtnColor(m_hqBtn, m_engine.cubicInterp() ? Ink::Effect : Ink::PanelBg,
-                m_engine.cubicInterp() ? Ink::Black : Ink::PanelText);
+    m_hqBtn->setActive(m_engine.cubicInterp(), Ink::Effect);
 
     char skinTxt[24];
     snprintf(skinTxt, sizeof(skinTxt), "SKIN:%s", getSkin(m_skin).name);
     m_skinBtn->setText(skinTxt);
-    setBtnColor(m_skinBtn, Ink::CursorBar, Ink::White);
+    m_skinBtn->setActive(true, Ink::Accent);
 
     m_chPageBtn->setText(m_chOffset == 0 ? "CH 1-4" : "CH 5-8");
+    m_chPageBtn->setActive(m_chOffset != 0, Ink::Sample);
   }
 
   void updateSampleReadout()
@@ -1236,7 +1493,11 @@ private:
     dlg->frameProps().resizeable        = false;
     dlg->frameProps().hasMaximizeButton = false;
     dlg->frameProps().hasMinimizeButton = false;
-    dlg->onKeyUp = [=](fabgl::uiKeyEventInfo const & key) {
+    dlg->windowProps().focusable        = true;
+    dlg->onShow = [=, this]() {
+      app()->setFocusedWindow(dlg);
+    };
+    dlg->onKeyDown = [=](fabgl::uiKeyEventInfo const & key) {
       if (key.VK == fabgl::VK_ESCAPE || key.VK == fabgl::VK_F12)
         dlg->exitModal(ACT_NONE);
     };
@@ -1259,18 +1520,16 @@ private:
 
     int y = 28;
     for (auto const & it : items) {
-      auto * b = new fabgl::uiButton(dlg, it.label, Point(14, y), Size(W - 28, 24), fabgl::uiButtonKind::Button, true, STYLE_BUTTON);
-      b->buttonStyle().textFont = &fabgl::FONT_std_12;
-      if (it.danger) {
-        b->buttonStyle().backgroundColor = ink(Ink::Alert);
-        b->buttonStyle().textColor       = ink(Ink::White);
-      }
+      auto * b = new SkinButton(dlg, it.label, Point(14, y), Size(W - 28, 24), &fabgl::FONT_std_12);
+      b->setSkin(m_skin);
+      b->setDanger(it.danger);
       int id = it.id;
       b->onClick = [=]() { dlg->exitModal(id); };
       y += 28;
     }
 
-    auto * closeBtn = new fabgl::uiButton(dlg, "CLOSE [ESC]", Point((W - 100) / 2, H - 30), Size(100, 22), fabgl::uiButtonKind::Button, true, STYLE_BUTTON);
+    auto * closeBtn = new SkinButton(dlg, "CLOSE [ESC]", Point((W - 100) / 2, H - 30), Size(100, 22));
+    closeBtn->setSkin(m_skin);
     closeBtn->onClick = [=]() { dlg->exitModal(ACT_NONE); };
 
     app()->setFocusedWindow(dlg);
@@ -1563,18 +1822,20 @@ private:
   fabgl::uiStepper * m_octStep   = nullptr;
   fabgl::uiStepper * m_stpStep   = nullptr;
 
-  fabgl::uiButton *  m_playBtn   = nullptr;
-  fabgl::uiButton *  m_patBtn    = nullptr;
-  fabgl::uiButton *  m_stopBtn   = nullptr;
-  fabgl::uiButton *  m_editBtn   = nullptr;
-  fabgl::uiButton *  m_loadBtn   = nullptr;
-  fabgl::uiButton *  m_saveBtn   = nullptr;
-  fabgl::uiButton *  m_demoBtn   = nullptr;
-  fabgl::uiButton *  m_ledBtn    = nullptr;
-  fabgl::uiButton *  m_hqBtn     = nullptr;
-  fabgl::uiButton *  m_skinBtn   = nullptr;
-  fabgl::uiButton *  m_chPageBtn = nullptr;
-  fabgl::uiButton *  m_menuBtn   = nullptr;
+  SkinButton *       m_playBtn   = nullptr;
+  SkinButton *       m_patBtn    = nullptr;
+  SkinButton *       m_stopBtn   = nullptr;
+  SkinButton *       m_editBtn   = nullptr;
+  SkinButton *       m_loadBtn   = nullptr;
+  SkinButton *       m_saveBtn   = nullptr;
+  SkinButton *       m_demoBtn   = nullptr;
+  SkinButton *       m_ledBtn    = nullptr;
+  SkinButton *       m_hqBtn     = nullptr;
+  SkinButton *       m_skinBtn   = nullptr;
+  SkinButton *       m_chPageBtn = nullptr;
+  SkinButton *       m_menuBtn   = nullptr;
+  SkinButton *       m_skinBtns[16] = {};
+  int                m_skinBtnCount = 0;
 
   fabgl::uiLabel *   m_smpInfo     = nullptr;
   fabgl::uiLabel *   m_songLabel   = nullptr;

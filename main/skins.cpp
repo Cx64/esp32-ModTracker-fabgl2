@@ -10,6 +10,7 @@ namespace modtracker {
 static const TrackerSkin BUILTIN_SKINS[SKIN_COUNT] = {
   {
     "AMIGA 2.3D",
+    "AMIGA MOD",
     {
       RGB888(  0,   0,   0),  // Black
       RGB888( 85,  85,  85),  // BevelDark
@@ -29,11 +30,14 @@ static const TrackerSkin BUILTIN_SKINS[SKIN_COUNT] = {
       RGB888(255, 255, 255),  // White
     },
     BevelStyle::Amiga3D,
+    ButtonStyle::Amiga3D,
+    LogoKind::BoingBall,
     ScopeStyle::Line,
     VuStyle::Continuous,
   },
   {
     "FASTTRACKER 2",
+    "FT2 ESP32",
     {
       RGB888(  0,   0,   0),  // Black
       RGB888(  0,   0,  85),  // BevelDark
@@ -53,14 +57,17 @@ static const TrackerSkin BUILTIN_SKINS[SKIN_COUNT] = {
       RGB888(255, 255, 255),  // White
     },
     BevelStyle::Double,
+    ButtonStyle::FT2Steel,
+    LogoKind::FT2Bars,
     ScopeStyle::Line,
     VuStyle::Segments,
   },
   {
     "DARK STUDIO",
+    "MODSTUDIO",
     {
       RGB888(  0,   0,   0),  // Black
-      RGB888(  0,   0,   0),  // BevelDark (crisp dark edge)
+      RGB888(  0,   0,   0),  // BevelDark
       RGB888( 85,  85,  85),  // PanelBg (dark charcoal)
       RGB888(255, 255, 255),  // PanelText
       RGB888(  0,  85, 170),  // CursorBar
@@ -77,14 +84,17 @@ static const TrackerSkin BUILTIN_SKINS[SKIN_COUNT] = {
       RGB888(255, 255, 255),  // White
     },
     BevelStyle::Flat,
+    ButtonStyle::ModernLed,
+    LogoKind::StudioEq,
     ScopeStyle::Filled,
     VuStyle::Segments,
   },
   {
     "CRT GREEN",
+    "CRT>MOD",
     {
       RGB888(  0,   0,   0),  // Black
-      RGB888(  0,   0,   0),  // BevelDark (crisp dark edge)
+      RGB888(  0,   0,   0),  // BevelDark
       RGB888(  0,  85,   0),  // PanelBg
       RGB888(  0, 255,   0),  // PanelText
       RGB888(  0, 170,   0),  // CursorBar
@@ -101,11 +111,14 @@ static const TrackerSkin BUILTIN_SKINS[SKIN_COUNT] = {
       RGB888(255, 255, 255),  // White
     },
     BevelStyle::Flat,
+    ButtonStyle::Terminal,
+    LogoKind::CrtMonitor,
     ScopeStyle::Dots,
     VuStyle::Segments,
   },
   {
     "C64 SID",
+    "C64 TRACK",
     {
       RGB888(  0,   0,   0),  // Black
       RGB888(  0,   0,  85),  // BevelDark
@@ -125,6 +138,8 @@ static const TrackerSkin BUILTIN_SKINS[SKIN_COUNT] = {
       RGB888(255, 255, 255),  // White
     },
     BevelStyle::Amiga3D,
+    ButtonStyle::C64Keycap,
+    LogoKind::C64Emblem,
     ScopeStyle::Filled,
     VuStyle::Segments,
   },
@@ -142,6 +157,88 @@ void applySkinPalette(fabgl::Display16Controller & dc, int index)
   TrackerSkin const & skin = getSkin(index);
   for (int i = 0; i < 16; ++i)
     dc.setPaletteItem(i, skin.palette[i]);
+}
+
+void drawSkinLogo(fabgl::Canvas * cv, int x, int y, LogoKind kind)
+{
+  switch (kind) {
+    case LogoKind::BoingBall: {
+      // Classic 14x14 red/white checkered Amiga Boing ball
+      static const int8_t halfW[14] = { 2, 4, 5, 6, 6, 7, 7, 7, 7, 6, 6, 5, 4, 2 };
+      for (int row = 0; row < 14; ++row) {
+        int hw = halfW[row];
+        int cx = x + 7;
+        for (int dx = -hw; dx < hw; ++dx) {
+          bool edge = (row == 0 || row == 13 || dx == -hw || dx == hw - 1);
+          Ink c = edge ? Ink::BevelDark : ((((row / 3) + ((dx + 7) / 3)) & 1) ? Ink::Alert : Ink::White);
+          cv->setPenColor(ink(c));
+          cv->setPixel(cx + dx, y + row);
+        }
+      }
+      break;
+    }
+
+    case LogoKind::FT2Bars: {
+      // Stepped 3D FT2 prism bars
+      cv->setBrushColor(ink(Ink::Black));
+      cv->fillRectangle(x, y, x + 13, y + 13);
+      cv->setBrushColor(ink(Ink::Accent));
+      cv->fillRectangle(x + 1, y + 8, x + 4, y + 12);
+      cv->setBrushColor(ink(Ink::Sample));
+      cv->fillRectangle(x + 5, y + 5, x + 8, y + 12);
+      cv->setBrushColor(ink(Ink::White));
+      cv->fillRectangle(x + 9, y + 2, x + 12, y + 12);
+      cv->setPenColor(ink(Ink::BevelLight));
+      cv->drawRectangle(x, y, x + 13, y + 13);
+      break;
+    }
+
+    case LogoKind::StudioEq: {
+      // Glowing 4-bar studio equalizer icon
+      cv->setBrushColor(ink(Ink::Black));
+      cv->fillRectangle(x, y, x + 13, y + 13);
+      static const int heights[4] = { 10, 6, 12, 8 };
+      static const Ink cols[4]    = { Ink::Effect, Ink::ScopeWave, Ink::Accent, Ink::Sample };
+      for (int i = 0; i < 4; ++i) {
+        int bx = x + 2 + i * 3;
+        int top = y + 13 - heights[i];
+        cv->setBrushColor(ink(cols[i]));
+        cv->fillRectangle(bx, top, bx + 1, y + 12);
+      }
+      break;
+    }
+
+    case LogoKind::CrtMonitor: {
+      // Mini green-phosphor CRT with waveform line
+      cv->setPenColor(ink(Ink::BevelLight));
+      cv->drawRectangle(x, y + 1, x + 13, y + 11);
+      cv->setBrushColor(ink(Ink::Black));
+      cv->fillRectangle(x + 1, y + 2, x + 12, y + 10);
+      cv->setPenColor(ink(Ink::Effect));
+      cv->drawLine(x + 2, y + 6, x + 4, y + 4);
+      cv->drawLine(x + 4, y + 4, x + 7, y + 8);
+      cv->drawLine(x + 7, y + 8, x + 10, y + 5);
+      cv->drawLine(x + 10, y + 5, x + 11, y + 6);
+      cv->setPenColor(ink(Ink::BevelLight));
+      cv->drawLine(x + 4, y + 13, x + 9, y + 13);
+      cv->drawLine(x + 6, y + 12, x + 7, y + 12);
+      break;
+    }
+
+    case LogoKind::C64Emblem: {
+      // Classic Commodore C= emblem
+      cv->setBrushColor(ink(Ink::BevelLight));
+      cv->fillRectangle(x + 2, y + 1, x + 8, y + 3);
+      cv->fillRectangle(x + 1, y + 3, x + 3, y + 10);
+      cv->fillRectangle(x + 2, y + 10, x + 8, y + 12);
+      // Red upper wing + cyan lower wing
+      cv->setBrushColor(ink(Ink::Alert));
+      cv->fillRectangle(x + 7, y + 4, x + 13, y + 6);
+      cv->setBrushColor(ink(Ink::Accent));
+      cv->fillRectangle(x + 7, y + 7, x + 13, y + 9);
+      break;
+    }
+  }
 }
 
 } // namespace modtracker
